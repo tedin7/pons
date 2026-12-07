@@ -88,7 +88,7 @@ class MainActivity : Activity(), LauncherActions {
         if (!settings.steamAhead || stoppedByUser || LinuxSessionService.busy() || LinuxSession.program != null) return
         val paths = LinuxPaths(this)
         val signedInBefore = File(paths.rootfs, "root/.local/share/Steam/config/loginusers.vdf").length() > 0
-        val ready = ComponentInstaller(this, paths).missing(Components.ALL).isEmpty() &&
+        val ready = ComponentInstaller(this, paths).missing(Components.forProgram(LinuxSession.STEAM_BACKGROUND)).isEmpty() &&
             PackageSetup.groupsFor(LinuxSession.STEAM_BACKGROUND).all(PackageSetup(this, paths)::isDone)
         if (signedInBefore && ready) LinuxSessionService.start(this, LinuxSession.STEAM_BACKGROUND)
     }
@@ -111,9 +111,10 @@ class MainActivity : Activity(), LauncherActions {
         super.onStop()
     }
 
-    /** Version line: the app and the translator / driver it installs. */
+    /** Version line: the app and the translator / driver / Proton it installs. */
     private fun footer() = "Pons ${BuildConfig.VERSION_NAME}  ·  Box64 ${Components.BOX64.version.substringAfterLast('-')}  ·  " +
-        "Mesa Turnip ${Components.MESA.version.substringAfterLast('-')}"
+        "Mesa Turnip ${Components.MESA.version.substringAfterLast('-')}  ·  " +
+        "Proton ${Components.PROTON.version.substringBefore("-dxvk-")}"
 
     private fun refresh() {
         val power = getSystemService(PowerManager::class.java)

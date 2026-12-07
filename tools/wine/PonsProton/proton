@@ -1,0 +1,5 @@
+#!/bin/sh
+# Steam Play entry point for PonsProton.
+# Delegates to /opt/pons/bin/pons-proton (shipped in pons-tools so runner
+# updates do not require re-downloading the Wine + DXVK + Mono tarball).
+exec /opt/pons/bin/pons-proton "$@"

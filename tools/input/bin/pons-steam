@@ -29,6 +29,29 @@ fix_steam_tree() {
     cd - >/dev/null
 }
 
+# Register PonsProton (Wine Proton WoW64 + DXVK + Wine-Mono) as a Steam Play
+# compatibility tool whenever the Proton component is installed.
+install_pons_proton() {
+    src=/opt/pons/share/PonsProton
+    dst="$STEAM/compatibilitytools.d/PonsProton"
+    if [ ! -d "$src" ] || [ ! -x /opt/pons/wine/bin/wine ]; then
+        return 0
+    fi
+    if [ -L "$dst" ]; then
+        rm -f "$dst"
+    fi
+    mkdir -p "$dst"
+    for f in compatibilitytool.vdf toolmanifest.vdf proton; do
+        if [ -f "$src/$f" ]; then
+            rm -f "$dst/$f"
+            cp "$src/$f" "$dst/$f"
+        fi
+    done
+    if [ -f "$dst/proton" ]; then
+        chmod 755 "$dst/proton"
+    fi
+}
+
 if [ ! -f "$STEAM/steamrtarm64/steam" ]; then
     echo "Pons: downloading the ARM Steam client (first time)…"
     mkdir -p "$STEAM/package" "$STEAM/steamrtarm64"
@@ -48,6 +71,7 @@ if [ ! -f "$STEAM/steamrtarm64/steam" ]; then
     echo publicbeta > "$STEAM/package/beta"
 fi
 fix_steam_tree
+install_pons_proton
 # Steam verifies its web UI's local connection with lsof, which cannot see sockets
 # on Android: put Pons's stand-in in its place (see pons-lsof).
 if [ "$(readlink /usr/bin/lsof 2>/dev/null)" != /opt/pons/bin/pons-lsof ]; then
@@ -80,4 +104,5 @@ while :; do
         ./steam -no-cef-sandbox -cef-disable-gpu -cef-disable-gpu-compositing -gamepadui "$@" && exit 0 || code=$?
     [ "$code" -eq 42 ] || exit "$code"
     fix_steam_tree
+    install_pons_proton
 done

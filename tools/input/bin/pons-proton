@@ -1,0 +1,216 @@
+#!/bin/sh
+# Runs Windows games under PonsProton (Wine Proton WoW64 + DXVK + Wine-Mono).
+# Invoked by Steam via ~/.local/share/Steam/compatibilitytools.d/PonsProton/proton
+# (verbs: waitforexitandrun, run, runinprefix, getcompatpath, getnativepath)
+# or directly from the shell: pons-proton <program.exe> [args...].
+set -eu
+
+WINE_DIR="${PONS_WINE_DIR:-/opt/pons/wine}"
+DXVK_DIR="${PONS_DXVK_DIR:-/opt/pons/dxvk}"
+WINE="$WINE_DIR/bin/wine"
+WINESERVER="$WINE_DIR/bin/wineserver"
+WINEPATH="$WINE_DIR/bin/winepath"
+
+if [ ! -x "$WINE" ]; then
+    echo "pons-proton: Wine is not installed at $WINE" >&2
+    exit 1
+fi
+
+# Strip Steam's overlay preloads (x86/arm64 mismatch or Vulkan layer crash)
+# while keeping Pons's own preloads (e.g. libpons-robust.so).
+strip_steam_overlay_preload() {
+    [ -n "${LD_PRELOAD:-}" ] || return 0
+    cleaned=""
+    old_ifs="$IFS"
+    IFS=": "
+    set -f
+    for item in $LD_PRELOAD; do
+        case "$item" in
+            ""|*gameoverlayrenderer*.so*) continue ;;
+        esac
+        cleaned="${cleaned:+$cleaned:}$item"
+    done
+    set +f
+    IFS="$old_ifs"
+    if [ -n "$cleaned" ]; then
+        export LD_PRELOAD="$cleaned"
+    else
+        unset LD_PRELOAD
+    fi
+}
+
+strip_steam_overlay_preload
+
+# Steam puts its arm64 runtime in LD_LIBRARY_PATH, which can shadow Debian
+# libraries that Box64 wraps for Wine. Keep Mesa Turnip/Zink at the front.
+export LD_LIBRARY_PATH="/opt/pons/mesa/lib${PONS_PROTON_LD_LIBRARY_PATH:+:$PONS_PROTON_LD_LIBRARY_PATH}"
+export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/opt/pons/mesa/share/vulkan/icd.d/freedreno_icd.aarch64.json}"
+export DISABLE_VK_LAYER_VALVE_steam_overlay_1=1
+export PATH="$WINE_DIR/bin:$PATH"
+
+# Box64 tuning chosen on this device by pons-transbench, if present.
+if [ -f "$HOME/.config/pons/box64-tuned.env" ]; then
+    # shellcheck disable=SC1091
+    . "$HOME/.config/pons/box64-tuned.env"
+fi
+export BOX64_NOBANNER="${BOX64_NOBANNER:-1}"
+
+# Android / proot kernels lack ntsync/futex_waitv and cap open fds tightly,
+# so keep esync and fsync off by default (still overridable via env).
+export WINEESYNC="${WINEESYNC:-0}"
+export WINEFSYNC="${WINEFSYNC:-0}"
+export PROTON_NO_ESYNC="${PROTON_NO_ESYNC:-1}"
+export PROTON_NO_FSYNC="${PROTON_NO_FSYNC:-1}"
+export WINEDEBUG="${WINEDEBUG:--all}"
+
+# Choose the Wine prefix: Steam supplies STEAM_COMPAT_DATA_PATH per app.
+if [ -z "${WINEPREFIX:-}" ]; then
+    if [ -n "${STEAM_COMPAT_DATA_PATH:-}" ]; then
+        export WINEPREFIX="$STEAM_COMPAT_DATA_PATH/pfx"
+    else
+        export WINEPREFIX="$HOME/.local/share/pons/wineprefix"
+    fi
+fi
+
+# Keep DXVK caches inside the prefix and avoid per-directory DXVK log spam.
+export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"
+export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-$WINEPREFIX/dxvk-cache}"
+
+dxvk_version() {
+    if [ -f "$DXVK_DIR/version" ]; then
+        cat "$DXVK_DIR/version"
+    elif [ -d "$DXVK_DIR/x64" ]; then
+        printf '%s\n' "installed"
+    fi
+}
+
+install_dxvk() {
+    ver="$(dxvk_version)"
+    [ -n "$ver" ] || return 0
+    stamp="$WINEPREFIX/.pons-dxvk-version"
+    if [ -f "$stamp" ] && [ "$(cat "$stamp" 2>/dev/null || true)" = "$ver" ]; then
+        return 0
+    fi
+    sys32="$WINEPREFIX/drive_c/windows/system32"
+    syswow="$WINEPREFIX/drive_c/windows/syswow64"
+    mkdir -p "$sys32" "$syswow"
+    if [ -d "$DXVK_DIR/x64" ]; then
+        for dll in "$DXVK_DIR/x64/"*.dll; do
+            [ -f "$dll" ] || continue
+            base="$(basename "$dll")"
+            rm -f "$sys32/$base"
+            cp "$dll" "$sys32/$base"
+        done
+    fi
+    if [ -d "$DXVK_DIR/x32" ]; then
+        for dll in "$DXVK_DIR/x32/"*.dll; do
+            [ -f "$dll" ] || continue
+            base="$(basename "$dll")"
+            rm -f "$syswow/$base"
+            cp "$dll" "$syswow/$base"
+        done
+    fi
+    printf '%s\n' "$ver" > "$stamp"
+}
+
+prefix_ready() {
+    [ -f "$WINEPREFIX/system.reg" ] || return 1
+    ver="$(dxvk_version)"
+    if [ -n "$ver" ]; then
+        [ -f "$WINEPREFIX/.pons-dxvk-version" ] || return 1
+        [ "$(cat "$WINEPREFIX/.pons-dxvk-version" 2>/dev/null || true)" = "$ver" ] || return 1
+    fi
+    return 0
+}
+
+ensure_prefix() {
+    mkdir -p "$WINEPREFIX" "$DXVK_STATE_CACHE_PATH"
+    if prefix_ready; then
+        return 0
+    fi
+
+    lock="$WINEPREFIX/.pons-init.lock"
+    tries=0
+    while ! mkdir "$lock" 2>/dev/null; do
+        if [ -f "$lock/pid" ]; then
+            holder="$(cat "$lock/pid" 2>/dev/null || true)"
+            if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+                rm -rf "$lock"
+                continue
+            fi
+        fi
+        tries=$((tries + 1))
+        if [ "$tries" -ge 300 ]; then
+            echo "pons-proton: timed out waiting for prefix setup ($WINEPREFIX)" >&2
+            break
+        fi
+        sleep 0.2
+    done
+    printf '%s\n' "$$" > "$lock/pid" 2>/dev/null || true
+    trap 'rm -rf "$lock"' EXIT INT TERM
+
+    if [ ! -f "$WINEPREFIX/system.reg" ]; then
+        echo "PonsProton: creating Wine prefix in $WINEPREFIX…"
+        # Skip Gecko download prompt (mshtml=d) and desktop menu entries during
+        # init while keeping mscoree enabled so bundled Wine-Mono registers.
+        WINEDLLOVERRIDES="mshtml=d;winemenubuilder.exe=d" "$WINE" wineboot --init
+        "$WINESERVER" -w || true
+    fi
+    install_dxvk
+
+    rm -rf "$lock"
+    trap - EXIT INT TERM
+}
+
+apply_dll_overrides() {
+    overrides="winemenubuilder.exe=d"
+    if [ "${PROTON_USE_WINED3D:-0}" != 1 ] && [ -d "$DXVK_DIR/x64" ]; then
+        overrides="d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;$overrides"
+    fi
+    # Wine evaluates WINEDLLOVERRIDES left-to-right (last wins), so put user
+    # overrides after our defaults.
+    if [ -n "${WINEDLLOVERRIDES:-}" ]; then
+        export WINEDLLOVERRIDES="$overrides;$WINEDLLOVERRIDES"
+    else
+        export WINEDLLOVERRIDES="$overrides"
+    fi
+}
+
+verb="${1:-}"
+case "$verb" in
+    waitforexitandrun|run|runinprefix|getcompatpath|getnativepath)
+        shift
+        ;;
+    "")
+        echo "usage: pons-proton [waitforexitandrun|run|runinprefix|getcompatpath|getnativepath] <args...>" >&2
+        exit 2
+        ;;
+    *)
+        verb="direct"
+        ;;
+esac
+
+case "$verb" in
+    getcompatpath)
+        mkdir -p "$WINEPREFIX"
+        WINEDLLOVERRIDES="mshtml=d;winemenubuilder.exe=d" exec "$WINEPATH" -w "$@"
+        ;;
+    getnativepath)
+        mkdir -p "$WINEPREFIX"
+        WINEDLLOVERRIDES="mshtml=d;winemenubuilder.exe=d" exec "$WINEPATH" -u "$@"
+        ;;
+    waitforexitandrun)
+        ensure_prefix
+        apply_dll_overrides
+        "$WINESERVER" -w 2>/dev/null || true
+        rc=0
+        "$WINE" "$@" || rc=$?
+        "$WINESERVER" -w 2>/dev/null || true
+        exit "$rc"
+        ;;
+    run|runinprefix|direct)
+        ensure_prefix
+        apply_dll_overrides
+        exec "$WINE" "$@"
+        ;;
+esac

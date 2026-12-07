@@ -271,6 +271,7 @@ Everything builds on an x86_64 Linux machine with Docker, JDK 17 and the Android
 | --- | --- | --- |
 | Mesa (Turnip + Zink) | `tools/mesa/build.sh git <label>` (in its Docker image) | `mesa-<label>-pons.tar.xz` |
 | Box64 | `tools/box64/build.sh <tag>` (in its Docker image) | `box64-<tag>-pons.tar.xz` |
+| PonsProton (Wine + DXVK + Mono) | `tools/wine/build.sh` | `pons-proton-<v>-dxvk-<v>.tar.xz` |
 | proot (patched) | `tools/proot/build.sh` (NDK) | `libproot.so`, `libproot-loader.so` |
 | helpers, benchmarks, profiles | `tools/input/build.sh <version>` | `pons-tools-<v>.tar.xz` |
 | app | `gradle assembleDebug`, or `assembleRelease` (signed when `local.properties` has `pons.signing.storeFile` and `pons.signing.passwordFile`) | APK |

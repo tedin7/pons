@@ -83,7 +83,11 @@ if [ -z "$EXEC" ]; then
     # by their install folder on the command line (the pattern sits in a file so this
     # grep does not find itself).
     PATTERN=/tmp/pons-game-$$.pattern
-    printf '%s\n' "steamapps/common/$INSTALLDIR/" > "$PATTERN"
+    # Match both Unix paths (native games and pons-proton) and Windows paths
+    # (Wine/Proton rewrites argv[0] to Z:\...\steamapps\common\<dir>\...).
+    printf '%s\n%s\n' \
+        "steamapps/common/$INSTALLDIR/" \
+        "steamapps\\common\\$INSTALLDIR\\" > "$PATTERN"
     game_running() { grep -l -s -a -F -f "$PATTERN" /proc/[0-9]*/cmdline >/dev/null; }
     pons-steam -applaunch "$STEAM_APPID" >/dev/null 2>&1 &
     waited=0

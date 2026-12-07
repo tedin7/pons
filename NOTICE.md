@@ -8,6 +8,9 @@
 | Debian trixie | downloaded root file system | various free licenses, see `/usr/share/common-licenses` |
 | Mesa 3D (Turnip, Zink) | downloaded component | MIT |
 | Box64 | downloaded component | MIT |
+| Wine (Proton WoW64, Kron4ek builds) | downloaded component (`pons-proton`) | LGPL-2.1-or-later |
+| DXVK | downloaded component (`pons-proton`) | Zlib |
+| Wine-Mono | downloaded component (`pons-proton`) | MIT / LGPL-2.1 |
 | Apache Commons Compress | app library | Apache-2.0 |
 | XZ for Java | app library | 0BSD |
 | Material Icons (`cloud_download`, `sports_esports`) | `app/src/main/res/drawable/ic_download.xml`, `ic_gamepad.xml` | Apache-2.0 |

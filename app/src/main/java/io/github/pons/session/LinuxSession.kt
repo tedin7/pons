@@ -26,7 +26,12 @@ object LinuxSession {
     private val STEAM_DOWNLOAD = Regex("Downloading update \\(([0-9,]+) of ([0-9,]+) KB\\)")
     private val STEAM_PERCENT = Regex("Set (percent complete|status message):")
     private val COMPONENT_NAMES = mapOf(
-        "rootfs" to "Linux system", "mesa" to "graphics driver", "box64" to "x86 translator", "tools" to "Pons helpers")
+        "rootfs" to "Linux system",
+        "mesa" to "graphics driver",
+        "box64" to "x86 translator",
+        "proton" to "Windows layer (Proton)",
+        "tools" to "Pons helpers",
+    )
 
     private val processes = CopyOnWriteArrayList<Process>()
     private val logLines = ArrayDeque<String>()
@@ -89,7 +94,9 @@ object LinuxSession {
     @Synchronized
     fun claim(context: Context, next: String): Boolean {
         if (!running || !steamAlive || program != STEAM_BACKGROUND || next == STEAM_BACKGROUND) return false
-        val packages = PackageSetup(context, LinuxPaths(context))
+        val paths = LinuxPaths(context)
+        if (ComponentInstaller(context, paths).missing(Components.forProgram(next)).isNotEmpty()) return false
+        val packages = PackageSetup(context, paths)
         if (!PackageSetup.groupsFor(next).all(packages::isDone)) return false
         program = next
         programStartedAt = android.os.SystemClock.uptimeMillis()
@@ -209,7 +216,7 @@ object LinuxSession {
 
     private fun installMissing(context: Context, paths: LinuxPaths, program: String) {
         val installer = ComponentInstaller(context, paths)
-        val missing = installer.missing(Components.ALL)
+        val missing = installer.missing(Components.forProgram(program))
         missing.forEachIndexed { i, component ->
             emit("Installing ${component.id}…")
             val title = "Setting up Linux, step ${i + 1} of ${missing.size}"
