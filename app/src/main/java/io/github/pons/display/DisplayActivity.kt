@@ -134,8 +134,8 @@ class DisplayActivity : Activity() {
         addContentView(loading, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         hideSystemBars()
-        // 30 fps games pace evenly at 60 Hz (each frame shown for two refreshes);
-        // at 144 Hz frames alternate between 4 and 5 refreshes and look jerky.
+        // 120 Hz paces 30 fps (4x), 40 fps (3x), and 60 fps (2x) evenly with no
+        // 3:2 judder while halving vsync snap quantization vs 60 Hz (8.33 ms vs 16.67 ms).
         window.attributes = window.attributes.apply { preferredRefreshRate = PREFERRED_REFRESH_HZ }
     }
 
@@ -199,7 +199,7 @@ class DisplayActivity : Activity() {
         const val EXTRA_AUTO_DISMISS = "auto_dismiss"
         private const val STATUS_REFRESH_MS = 250L
         private const val STARTING_MS = 45_000L
-        private const val DESKTOP_VSYNC_DIVIDER = 2L
-        private const val PREFERRED_REFRESH_HZ = 60f
+        private const val DESKTOP_VSYNC_DIVIDER = 4L
+        private const val PREFERRED_REFRESH_HZ = 120f
     }
 }

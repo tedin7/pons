@@ -113,16 +113,15 @@ case "$CMD" in
       PROG="env DXVK_HUD=fps,frametimes,gpuload,pipelines,compiler $PROG"
     fi
     echo "Launching via Pons Debug APK: program='$PROG' bench_log='$BENCH_LOG'"
-    adb -s "$SERIAL" shell am start -W -n io.github.pons/.MainActivity \
-      --es program "$PROG" \
-      --es title "$TITLE" \
-      --es bench_log "$BENCH_LOG" \
-      --ez auto_dismiss true
+    Q_PROG=$(printf "'%s'" "$(printf '%s' "$PROG" | sed "s/'/'\\\\''/g")")
+    Q_TITLE=$(printf "'%s'" "$(printf '%s' "$TITLE" | sed "s/'/'\\\\''/g")")
+    Q_LOG=$(printf "'%s'" "$(printf '%s' "$BENCH_LOG" | sed "s/'/'\\\\''/g")")
+    adb -s "$SERIAL" shell "am start --activity-clear-top --activity-single-top -n io.github.pons/.MainActivity --es program $Q_PROG --es title $Q_TITLE --es bench_log $Q_LOG --ez auto_dismiss true"
     ;;
 
   stop)
     echo "Stopping Pons Linux session cleanly..."
-    adb -s "$SERIAL" shell am start -W -n io.github.pons/.MainActivity --ez stop true
+    adb -s "$SERIAL" shell "am start --activity-clear-top --activity-single-top -n io.github.pons/.MainActivity --ez stop true"
     ;;
 
   see)

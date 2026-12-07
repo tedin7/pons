@@ -59,6 +59,16 @@ export BOX64_DYNACACHE="${BOX64_DYNACACHE:-1}"
 # avoids 32-bit mmap exhaustion under Android.
 export BOX64_MMAP32="${BOX64_MMAP32:-0}"
 
+# Android's app seccomp blocks get_robust_list/set_robust_list with ENOSYS;
+# Steam's linux64/steamclient.so (loaded via lsteamclient.so) needs libpons-robust.so.
+ROBUST=/opt/pons/lib/libpons-robust.so
+if [ -f "$ROBUST" ]; then
+    case ":${LD_PRELOAD:-}:" in
+        *":$ROBUST:"*) ;;
+        *) export LD_PRELOAD="$ROBUST${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+fi
+
 # Enable Pons file/socket fastpath (eliminates ~44% of Wine proot stops);
 # clear any Steam-scoped allow_prefix/skip_comm inherited from pons-steam.
 # Disable with PONS_WINE_FASTPATH=0.
@@ -90,6 +100,14 @@ fi
 # Keep DXVK caches inside the prefix and avoid per-directory DXVK log spam.
 export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"
 export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-$WINEPREFIX/dxvk-cache}"
+# Prevent DXVK from switching swapchain present mode to FIFO mid-game (e.g. when
+# a game toggles "Force VSync in Menus"), which can stall Mesa's WSI sw/AHB
+# presenter; Pons already paces frames smoothly via PONS_MAX_FPS.
+case "${DXVK_CONFIG:-}" in
+    *dxgi.syncInterval*) ;;
+    "") export DXVK_CONFIG="dxgi.syncInterval=0" ;;
+    *)  export DXVK_CONFIG="dxgi.syncInterval=0;${DXVK_CONFIG}" ;;
+esac
 
 dxvk_version() {
     if [ -f "$DXVK_DIR/version" ]; then
@@ -128,6 +146,32 @@ install_dxvk() {
     printf '%s\n' "$ver" > "$stamp"
 }
 
+install_steam_bridge() {
+    sys32="$WINEPREFIX/drive_c/windows/system32"
+    syswow="$WINEPREFIX/drive_c/windows/syswow64"
+    pfx_steam="$WINEPREFIX/drive_c/Program Files (x86)/Steam"
+    steam_dir="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-$HOME/.local/share/Steam}"
+    mkdir -p "$sys32" "$syswow" "$pfx_steam"
+    for f in lsteamclient.dll steam.exe; do
+        if [ -f "$WINE_DIR/lib/wine/x86_64-windows/$f" ] && [ ! -f "$sys32/$f" ]; then
+            cp "$WINE_DIR/lib/wine/x86_64-windows/$f" "$sys32/$f"
+        fi
+        if [ -f "$WINE_DIR/lib/wine/i386-windows/$f" ] && [ ! -f "$syswow/$f" ]; then
+            cp "$WINE_DIR/lib/wine/i386-windows/$f" "$syswow/$f"
+        fi
+    done
+    if [ -d "$steam_dir/legacycompat" ]; then
+        for f in steamclient.dll steamclient64.dll Steam.dll; do
+            if [ -f "$steam_dir/legacycompat/$f" ] && [ ! -f "$pfx_steam/$f" ]; then
+                cp -L "$steam_dir/legacycompat/$f" "$pfx_steam/$f"
+            fi
+        done
+        if [ -f "$steam_dir/legacycompat/SteamService.exe" ] && [ ! -f "$pfx_steam/steam.exe" ]; then
+            cp -L "$steam_dir/legacycompat/SteamService.exe" "$pfx_steam/steam.exe"
+        fi
+    fi
+}
+
 prefix_ready() {
     [ -f "$WINEPREFIX/system.reg" ] || return 1
     ver="$(dxvk_version)"
@@ -141,6 +185,7 @@ prefix_ready() {
 ensure_prefix() {
     mkdir -p "$WINEPREFIX" "$DXVK_STATE_CACHE_PATH"
     if prefix_ready; then
+        install_steam_bridge
         return 0
     fi
 
@@ -172,13 +217,16 @@ ensure_prefix() {
         "$WINESERVER" -w || true
     fi
     install_dxvk
+    install_steam_bridge
 
     rm -rf "$lock"
     trap - EXIT INT TERM
 }
 
 apply_dll_overrides() {
-    overrides="mshtml=d;winemenubuilder.exe=d"
+    export STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-$HOME/.local/share/Steam}"
+    export DISABLE_WINE_WAYLAND_STEAM_OVERLAY_LAYER=1
+    overrides="steam.exe=b;mshtml=d;winemenubuilder.exe=d"
     if [ "${PROTON_USE_WINED3D:-0}" != 1 ] && [ -d "$DXVK_DIR/x64" ]; then
         overrides="d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;$overrides"
     fi
@@ -189,6 +237,13 @@ apply_dll_overrides() {
     else
         export WINEDLLOVERRIDES="$overrides"
     fi
+}
+
+use_steam_helper() {
+    [ "${PONS_USE_STEAM_HELPER:-1}" = 1 ] \
+        && [ -n "${SteamAppId:-${SteamGameId:-}}" ] \
+        && [ -f "$WINE_DIR/lib/wine/x86_64-windows/steam.exe" ] \
+        && [ -f "$WINE_DIR/lib/wine/x86_64-unix/lsteamclient.so" ]
 }
 
 verb="${1:-}"
@@ -219,11 +274,33 @@ case "$verb" in
         apply_dll_overrides
         "$WINESERVER" -w 2>/dev/null || true
         rc=0
-        "$WINE" "$@" || rc=$?
+        if use_steam_helper && [ $# -ge 1 ]; then
+            prog="$1"; shift
+            case "$prog" in
+                /*|[A-Za-z]:*) ;;
+                *) [ -e "$PWD/$prog" ] && prog="$PWD/$prog" ;;
+            esac
+            "$WINE" 'C:\windows\system32\steam.exe' "$prog" "$@" || rc=$?
+        else
+            "$WINE" "$@" || rc=$?
+        fi
         "$WINESERVER" -w 2>/dev/null || true
         exit "$rc"
         ;;
-    run|runinprefix|direct)
+    run)
+        ensure_prefix
+        apply_dll_overrides
+        if use_steam_helper && [ $# -ge 1 ]; then
+            prog="$1"; shift
+            case "$prog" in
+                /*|[A-Za-z]:*) ;;
+                *) [ -e "$PWD/$prog" ] && prog="$PWD/$prog" ;;
+            esac
+            exec "$WINE" 'C:\windows\system32\steam.exe' "$prog" "$@"
+        fi
+        exec "$WINE" "$@"
+        ;;
+    runinprefix|direct)
         ensure_prefix
         apply_dll_overrides
         exec "$WINE" "$@"

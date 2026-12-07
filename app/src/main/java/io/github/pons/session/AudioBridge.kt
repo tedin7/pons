@@ -59,24 +59,20 @@ class AudioBridge(private val fifo: File) {
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         try {
+            // Prime the 240 ms AudioTrack with 60 ms of silence and start playback
+            // immediately so PulseAudio's module-pipe-sink / Wine FMOD never stall
+            // waiting for an initial short buffer to drain before play().
+            val silence = ByteArray(PREBUFFER_BYTES)
+            track.write(silence, 0, silence.size, AudioTrack.WRITE_BLOCKING)
+            track.play()
             FileInputStream(fifo).use { input ->
                 val buffer = ByteArray(CHUNK_BYTES)
-                var prebuffered = 0
-                var started = false
                 while (running) {
                     val read = input.read(buffer)
                     if (read < 0) break
                     if (read > 0) {
                         track.write(buffer, 0, read, AudioTrack.WRITE_BLOCKING)
-                        if (!started) {
-                            prebuffered += read
-                            if (prebuffered >= PREBUFFER_BYTES) {
-                                track.play()
-                                started = true
-                            }
-                        } else {
-                            underruns = track.underrunCount
-                        }
+                        underruns = track.underrunCount
                     }
                 }
             }

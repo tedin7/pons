@@ -25,16 +25,34 @@ Anti-Goodhart `fidelity_check.py`:
 - `box64_bridge_exp_ns`: `STATUS: HEALTHY`, Spearman `rho = 1.0`, Agreement `1.0`, gain `1.51 ns` > `min_detectable_delta = 0.682 ns`.
 - `fastpath_open_close_box64_ns`: `STATUS: HEALTHY`, Spearman `rho = 1.0`, Agreement `1.0`, gain `82,580 ns` > `min_detectable_delta = 4,575 ns`.
 
-## 2. Current Pinned Component Versions (`v0.5.3`, GitHub `components` release)
+## 2. Current Pinned Component Versions (`v0.5.5`, `versionCode=10`, GitHub `components` release)
 
-- `box64-main-2efc5e2-pp14-pons.tar.xz` — `8,731,528` B — `b90a744e0421017dfb7d655e504774eecdf6a3a89b2df97360fdd0a0d6c60852` (fork `tedin7/box64` branch `pons-perf-2efc5e2`)
+- `box64-main-2efc5e2-pp16-pons.tar.xz` — `8,723,280` B — `734f69b62eb34099dd12982a0190c5d10fd59f764747d66d90d7a00c406ba594` (fork `tedin7/box64` branch `pons-perf-2efc5e2` @ `56883f820`: adds `b64-04` 1-op NEON `PSHUFD`/`VPSHUFD`/`SHUFPS` fast paths + `Pons 0021` `call_n` `xEmu` RSP/RBP/eflags sync for synchronous native→x86 callbacks such as `libpulse`)
 - `mesa-main-0f46dfc-pp11-pons.tar.xz` — `7,219,332` B — `ca930c2fc610e1930f3f27b84867e0b2fba1da24d23d9e3cfce65f2abc3910e0` (Vulkan 1.4.370, Mesa 27.0.0-devel)
-- `pons-proton-11.0-3-dxvk-3.2.tar.xz` — `141,915,232` B — `a74ded4f6b5a8fba143b994d4482d45e794e017a64d27fd1b9f7da857c3a07cf` (Proton 11.0-3 WoW64 + DXVK 3.2 + Wine-Mono 11.3.0)
-- `pons-tools-46.tar.xz` — `268,764` B — `19792948a2476c803872d052d629ee0547cdfc529e56a11032e6ac334f52706d` (fastpath `fp-06`, headless `wineboot`, Bannerlord profile)
+- `pons-proton-11.0-3-dxvk-3.2-b2.tar.xz` — `143,607,064` B — `43b8294250b1ab42a9bee54fd73f223d80570a5f51f5151da1114cdaf60daa30` (Proton 11.0-3 WoW64 + DXVK 3.2 + Wine-Mono 11.3.0 + GE-Proton11-17 genuine Steamworks `lsteamclient`/`steam.exe` bridge)
+- `pons-tools-49.tar.xz` — `272,480` B — `ec777accba5ba4d9799f2307f93a14b257c968dd18a69cd8bd084567479be2e4` (`fp-08` Android seccomp `SYS_faccessat` + SELinux `X_OK` fallback, `fp-07` scoped Steam download fastpath 484–866 Mbps, multi-process `libpons-robust.so`, `pons-proton` `dxgi.syncInterval=0` + `steam.exe` bridge, `CompatToolMapping` seeding, Bannerlord `BOX64_MMAP32=0`)
 
 Git branches:
-- `tedin7/pons`: `feat/proton-apk-v0.5.3`
-- `tedin7/box64`: `pons-perf-2efc5e2`
+- `tedin7/pons`: `feat/proton-apk` / `feat/proton-apk-v0.5.3`
+- `tedin7/box64`: `pons-perf-2efc5e2` @ `56883f820`
+
+## 2.5 Wave 2 Verified Bannerlord 400-Troop Battle Benchmark (`1280x904`, High/Very High, Identical Settings)
+
+Deterministic in-game `CPUBenchmarkMission` (`benchmark_battle_11`, ~100–110 s) on OnePlus Pad 3 via real Pons Debug APK (`Zero-upload AHB`, Turnip Adreno 830, DXVK 3.2, genuine Valve Steamworks):
+
+| Trial / Build | Audio | Display | Avg FPS | Median FPS | Avg 1% Low | Med P50 Frametime | Stutters >50ms | Audio Underruns | Battery Temp | Decision |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `v0.5.4` (`pp14`, `tools-48`) | Broken (PA CLI bug) | 60 Hz | 36.60 | 36.00 | 25.33 | 33.30 ms | 108 | — | 22.4°C | Baseline |
+| `W2T1` (`cachedDynamicBuffers` + `maxFrameLatency=2` + `WEAKBARRIER=2`/`ALIGNED_ATOMICS=1`) | Off | 60 Hz | 34.74 | 31.68 | 23.75 | — | 224 | — | — | **DISCARDED** (Adreno 830 flush stalls + .NET 6 instability) |
+| `v0.5.5` (`pp15`, `tools-49`) | Off | 120 Hz | **37.04** | **36.55** | **25.80** | 25.04 ms (-24.8%) | 49 (-54.6%) | — | 22.8°C | Kept |
+| **`v0.5.5` Final (`pp16`, `tools-49`, `AudioBridge` + `ProcessTree` fixes)** | **PulseAudio Live (FMOD 48 kHz)** | **120 Hz** | **36.83** | **35.97** | **25.64** | **21.47 ms (-35.5%)** | **27 (-75.0%)** | **0** | **21.4°C** | **KEPT (Final)** |
+
+### Critical Wave 2 Root-Cause Lessons (Never Repeat!)
+1. **Box64 `call_n` synchronous native→x86 callbacks (`Pons 0021`)**: `b64-02` kept `xRSP`/`xRBP` in `xR10`/`xR11` without syncing `xEmu->regs[_SP/_BP]` or `xEmu->eflags` before `BLR`. Any `GO(...)` wrapped library that synchronously calls back into x86 via `RunFunctionFmt` (such as `libpulse`'s `pa_stream_connect_playback -> pulse_stream_state`) ran on stale `emu->regs[_SP]`, jumping into `GSBASE+0x3000` (`SIGSEGV` -> `mmdevapi_private.h:120 _wassert` -> deadlocked `pulse_mutex` in `futex_lock_pi`). Fixed with 2 L1D stores in `call_n` (and `-8` RSP adjustment on Site 2 when `0019` skips `PUSH1`), zero FPS regression, 0 audio underruns.
+2. **Android 16 `untrusted_app` seccomp trap**: `adb shell run-as` lacks app seccomp; `SYS_faccessat2 (439)` returned `-ENOSYS` inside the real APK (`fp-08` switched to `SYS_faccessat (48)` + SELinux `X_OK` mode-bit fallback). Always validate syscall/fastpath changes inside the real APK.
+3. **Wine daemon orphans (`PPID=1`)**: `wineserver` and `.exe` children reparent to PID 1; `ProcessTree.kt` now kills matching Pons/Wine/Steam daemons owned by our UID on `LinuxSession.stop()` so subsequent launches never block on `wineserver -w`.
+4. **DXVK `VK_PRESENT_MODE_FIFO_KHR` menu stall**: Bannerlord's "Force VSync in Menus" stalled Mesa `MESA_VK_WSI_DEBUG=sw` + `PONS_AHB=1`. Fixed by defaulting `DXVK_CONFIG="dxgi.syncInterval=0"` in `pons-proton`.
+5. **Adreno 830 DXVK anti-pattern**: `d3d11.cachedDynamicBuffers=True` regresses FPS & doubles stutters (`HOST_CACHED` flush overhead). Keep it disabled.
 
 ## 3. Wave 2+ Optimization Backlog (Bannerlord FPS & General Pons Speed)
 

@@ -50,6 +50,35 @@ install_pons_proton() {
     if [ -f "$dst/proton" ]; then
         chmod 755 "$dst/proton"
     fi
+    # Seed default Steam Play compatibility tool -> PonsProton on fresh installs
+    # so Steam does not waste bandwidth downloading Valve's x86 Proton/SLR.
+    cfg="$STEAM/config/config.vdf"
+    if [ -f "$cfg" ] && ! grep -q '"CompatToolMapping"' "$cfg" 2>/dev/null; then
+        tmp="$cfg.pons.$$"
+        if awk '
+            !done && /^[[:space:]]*"Steam"[[:space:]]*$/ { want_brace = 1 }
+            want_brace && /^[[:space:]]*\{[[:space:]]*$/ {
+                print
+                print "\t\t\t\t\"CompatToolMapping\""
+                print "\t\t\t\t{"
+                print "\t\t\t\t\t\"0\""
+                print "\t\t\t\t\t{"
+                print "\t\t\t\t\t\t\"name\"\t\t\"PonsProton\""
+                print "\t\t\t\t\t\t\"config\"\t\t\"\""
+                print "\t\t\t\t\t\t\"priority\"\t\t\"250\""
+                print "\t\t\t\t\t}"
+                print "\t\t\t\t}"
+                want_brace = 0
+                done = 1
+                next
+            }
+            { print }
+        ' "$cfg" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+            mv -f "$tmp" "$cfg"
+        else
+            rm -f "$tmp"
+        fi
+    fi
 }
 
 if [ ! -f "$STEAM/steamrtarm64/steam" ]; then

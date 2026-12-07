@@ -680,6 +680,19 @@ void call_n(dynarec_arm_t* dyn, int ninst, void* fnc, int w)
 #else
     int check_round = 0;
 #endif
+    // Pons 0021: keep emu->eflags and emu->regs[_SP/_BP] synced before BLR so
+    // any GO() native function that synchronously calls back into x86 (e.g.
+    // libpulse pa_stream_connect_playback -> pulse_stream_state via RunFunctionFmt)
+    // runs its callback on the live x86 stack instead of stale emu->regs[_SP/_BP].
+    // When bit 0x40 is set (Pons 0019 skipped PUSH1(retaddr)), subtract 8 so
+    // RunFunctionFmt sees the standard SysV post-CALL RSP%16==8 alignment.
+    STRx_U12(xFlags, xEmu, offsetof(x64emu_t, eflags));
+    if (info & 0x40) {
+        SUBx_U12(x1, xRSP, 8);
+        STPx_S7_offset(x1, xRBP, xEmu, offsetof(x64emu_t, regs[_SP]));
+    } else {
+        STPx_S7_offset(xRSP, xRBP, xEmu, offsetof(x64emu_t, regs[_SP]));
+    }
     // prepare only the integer args this wrapper actually takes (0018)
     if (nint >= 1) MOVx_REG(0, xRDI);
     if (nint >= 2) MOVx_REG(x1, xRSI);
@@ -821,7 +834,8 @@ NATCALL_NEW = r"""                case 3:
                         x87_purgecache(dyn, ninst, 0, x3, x1, x4);
                     if ((BOX64ENV(log)<2 && !BOX64ENV(rolling_log)) && dyn->insts[ninst].natcall && tmp) {
                         //GETIP(ip+3+8+8); // read the 0xCC
-                        pons_calln_info = simpleWrapperInfo(*(wrapper_t*)(dyn->insts[ninst].natcall+2));
+                        pons_calln_info = simpleWrapperInfo(*(wrapper_t*)(dyn->insts[ninst].natcall+2))
+                                        | (!dyn->insts[ninst].retn ? 0x40 : 0);
                         call_n(dyn, ninst, (void*)(dyn->insts[ninst].natcall+2+8), tmp);
                         SMWRITE2();
                         if (!dyn->insts[ninst].retn) {
@@ -1049,4 +1063,125 @@ patch_once(wl,
            "        if(ret < 0 && errno == EACCES && (prot & PROT_EXEC))\n"
            "            ret = mprotect(addr, len, prot & ~PROT_EXEC);\n", "my_mprotect Android W^X fallback (0015)")
 
-print("pons box64 2efc5e2 patches (b64-03) applied")
+# ---- 0021: ARM64 NEON 1-op/2-op fast paths for PSHUFD, VPSHUFD, and SHUFPS ----
+# Replace 5-op + 2-literal-pool-load TBL fallback with single NEON TRN/ZIP/UZP
+# (and 2-op REV64+EXT for reverse 0x1B) on common 32-bit lane shuffles.
+d660f = src_dir / "dynarec/arm64/dynarec_arm64_660f.c"
+PSHUFD_OLD = r"""            case 0x93:
+                if(!MODREG)
+                    VLDR128_U12(v1, wback, 0);
+                VEXTQ_8(v0, v1, v1, 12);
+                break;"""
+PSHUFD_NEW = r"""            case 0x93:
+                if(!MODREG)
+                    VLDR128_U12(v1, wback, 0);
+                VEXTQ_8(v0, v1, v1, 12);
+                break;
+            case 0xA0: // [0, 0, 2, 2]
+                if(!MODREG)
+                    VLDR128_U12(v1, wback, 0);
+                VTRNQ1_32(v0, v1, v1);
+                break;
+            case 0xF5: // [1, 1, 3, 3]
+                if(!MODREG)
+                    VLDR128_U12(v1, wback, 0);
+                VTRNQ2_32(v0, v1, v1);
+                break;
+            case 0x50: // [0, 0, 1, 1]
+                if(!MODREG)
+                    VLDR128_U12(v1, wback, 0);
+                VZIP1Q_32(v0, v1, v1);
+                break;
+            case 0xFA: // [2, 2, 3, 3]
+                if(!MODREG)
+                    VLDR128_U12(v1, wback, 0);
+                VZIP2Q_32(v0, v1, v1);
+                break;
+            case 0x88: // [0, 2, 0, 2]
+                if(!MODREG)
+                    VLDR128_U12(v1, wback, 0);
+                VUZP1Q_32(v0, v1, v1);
+                break;
+            case 0xDD: // [1, 3, 1, 3]
+                if(!MODREG)
+                    VLDR128_U12(v1, wback, 0);
+                VUZP2Q_32(v0, v1, v1);
+                break;
+            case 0x1B: // [3, 2, 1, 0]
+                if(!MODREG)
+                    VLDR128_U12(v1, wback, 0);
+                VREV64Q_32(v0, v1);
+                VEXTQ_8(v0, v0, v0, 8);
+                break;"""
+patch_once(d660f, PSHUFD_OLD, PSHUFD_NEW, "PSHUFD ARM64 NEON 1-op TRN/ZIP/UZP/REV64+EXT (0021)")
+
+davx660f = src_dir / "dynarec/arm64/dynarec_arm64_avx_66_0f.c"
+VPSHUFD_OLD = r"""                    case 0x93:
+                        if(!MODREG)
+                            VLDR128_U12(v1, wback, 0);
+                        VEXTQ_8(v0, v1, v1, 12);
+                        break;"""
+VPSHUFD_NEW = r"""                    case 0x93:
+                        if(!MODREG)
+                            VLDR128_U12(v1, wback, 0);
+                        VEXTQ_8(v0, v1, v1, 12);
+                        break;
+                    case 0xA0: // [0, 0, 2, 2]
+                        if(!MODREG)
+                            VLDR128_U12(v1, wback, 0);
+                        VTRNQ1_32(v0, v1, v1);
+                        break;
+                    case 0xF5: // [1, 1, 3, 3]
+                        if(!MODREG)
+                            VLDR128_U12(v1, wback, 0);
+                        VTRNQ2_32(v0, v1, v1);
+                        break;
+                    case 0x50: // [0, 0, 1, 1]
+                        if(!MODREG)
+                            VLDR128_U12(v1, wback, 0);
+                        VZIP1Q_32(v0, v1, v1);
+                        break;
+                    case 0xFA: // [2, 2, 3, 3]
+                        if(!MODREG)
+                            VLDR128_U12(v1, wback, 0);
+                        VZIP2Q_32(v0, v1, v1);
+                        break;
+                    case 0x88: // [0, 2, 0, 2]
+                        if(!MODREG)
+                            VLDR128_U12(v1, wback, 0);
+                        VUZP1Q_32(v0, v1, v1);
+                        break;
+                    case 0xDD: // [1, 3, 1, 3]
+                        if(!MODREG)
+                            VLDR128_U12(v1, wback, 0);
+                        VUZP2Q_32(v0, v1, v1);
+                        break;
+                    case 0x1B: // [3, 2, 1, 0]
+                        if(!MODREG)
+                            VLDR128_U12(v1, wback, 0);
+                        VREV64Q_32(v0, v1);
+                        VEXTQ_8(v0, v0, v0, 8);
+                        break;"""
+patch_once(davx660f, VPSHUFD_OLD, VPSHUFD_NEW, "VPSHUFD ARM64 NEON 1-op TRN/ZIP/UZP/REV64+EXT (0021)")
+
+d0f = src_dir / "dynarec/arm64/dynarec_arm64_0f.c"
+SHUFPS_OLD = r"""            } else if (v0 == v1 && u8 == 0xb1) {
+                VREV64Q_32(v0, v0);"""
+SHUFPS_NEW = r"""            } else if (v0 == v1 && u8 == 0x93) {
+                VEXTQ_8(v0, v0, v0, 12);
+            } else if (v0 == v1 && u8 == 0xa0) {
+                VTRNQ1_32(v0, v0, v0);
+            } else if (v0 == v1 && u8 == 0xf5) {
+                VTRNQ2_32(v0, v0, v0);
+            } else if (v0 == v1 && u8 == 0x50) {
+                VZIP1Q_32(v0, v0, v0);
+            } else if (v0 == v1 && u8 == 0xfa) {
+                VZIP2Q_32(v0, v0, v0);
+            } else if (v0 == v1 && u8 == 0x1b) {
+                VREV64Q_32(v0, v0);
+                VEXTQ_8(v0, v0, v0, 8);
+            } else if (v0 == v1 && u8 == 0xb1) {
+                VREV64Q_32(v0, v0);"""
+patch_once(d0f, SHUFPS_OLD, SHUFPS_NEW, "SHUFPS self-shuffle ARM64 NEON 1-op fast paths (0021)")
+
+print("pons box64 2efc5e2 patches (b64-04) applied")

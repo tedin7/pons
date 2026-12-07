@@ -46,36 +46,39 @@ object Components {
         id = "box64",
         // Box64 main (2efc5e2, v0.4.5+) from tedin7/box64 pons-perf: LRCPC/LRCPC2,
         // super-optimized call_n (prolog xEmu slot, xR9-11 save, single-check zero-MRS
-        // rounding, exact arg/ret MOVs, skip PUSH1/POP1 & dead XMM0 spill), x87_setround
-        // guard, COW jump-table leaves (~0.6 GB less RAM), and Android SELinux W^X
-        // fallback for Wine PE loading.
-        version = "main-2efc5e2-pp14",
-        sizeBytes = 8_731_528,
-        sha256 = "b90a744e0421017dfb7d655e504774eecdf6a3a89b2df97360fdd0a0d6c60852",
-        url = "${BASE}box64-main-2efc5e2-pp14-pons.tar.xz",
+        // rounding, exact arg/ret MOVs, skip PUSH1/POP1 & dead XMM0 spill, live xEmu
+        // RSP/RBP/eflags sync for synchronous native->x86 callbacks like libpulse),
+        // x87_setround guard, COW jump-table leaves (~0.6 GB less RAM), Android SELinux
+        // W^X fallback for Wine PE loading, and 1-op ARM64 NEON fast paths for
+        // PSHUFD/VPSHUFD/SHUFPS.
+        version = "main-2efc5e2-pp16",
+        sizeBytes = 8_723_280,
+        sha256 = "734f69b62eb34099dd12982a0190c5d10fd59f764747d66d90d7a00c406ba594",
+        url = "${BASE}box64-main-2efc5e2-pp16-pons.tar.xz",
     )
 
     val PROTON = Component(
         id = "proton",
         // Wine Proton 11.0-3 (WoW64: 32-bit and 64-bit Windows games without 32-bit Unix
-        // libraries) + DXVK 3.2 (D3D8-11 over Vulkan) + Wine-Mono 11.3.0 (.NET) + Steam
-        // compatibility tool templates (/opt/pons/share/PonsProton). Built by tools/wine/build.sh.
-        version = "11.0-3-dxvk-3.2",
-        sizeBytes = 141_915_232L,
-        sha256 = "a74ded4f6b5a8fba143b994d4482d45e794e017a64d27fd1b9f7da857c3a07cf",
-        url = "${BASE}pons-proton-11.0-3-dxvk-3.2.tar.xz",
+        // libraries) + DXVK 3.2 (D3D8-11 over Vulkan) + Wine-Mono 11.3.0 (.NET) + Proton
+        // lsteamclient/steam.exe Steamworks IPC bridge + /opt/pons/share/PonsProton.
+        version = "11.0-3-dxvk-3.2-b2",
+        sizeBytes = 143_607_064L,
+        sha256 = "43b8294250b1ab42a9bee54fd73f223d80570a5f51f5151da1114cdaf60daa30",
+        url = "${BASE}pons-proton-11.0-3-dxvk-3.2-b2.tar.xz",
         replaces = listOf("opt/pons/wine", "opt/pons/dxvk", "opt/pons/share/PonsProton"),
     )
 
     val TOOLS = Component(
         id = "tools",
-        // 48: scoped Steam download fastpath (fp-07: mkdir/unlink/rename/chmod/open/stat
-        // inside steamapps/ only, skipping steamwebhelper), 3D pons-input, pons-gpuperf,
-        // headless wineboot + mshtml=d, fastpath fp-01..fp-06.
-        version = "48",
-        sizeBytes = 271_700L,
-        sha256 = "6176ec0733366e223dd1c1415fe89f98e1bb0a6f1672bc0b6408455c037e28b8",
-        url = "${BASE}pons-tools-48.tar.xz",
+        // 49: Android seccomp SYS_faccessat + SELinux X_OK fastpath (fp-08), scoped Steam
+        // download fastpath (fp-07), multi-process Box64 libpons-robust.so, Proton
+        // lsteamclient/steam.exe bridge + dxgi.syncInterval=0, CompatToolMapping seeding,
+        // 3D pons-input, pons-gpuperf, Bannerlord profile (MMAP32=0).
+        version = "49",
+        sizeBytes = 272_480L,
+        sha256 = "ec777accba5ba4d9799f2307f93a14b257c968dd18a69cd8bd084567479be2e4",
+        url = "${BASE}pons-tools-49.tar.xz",
     )
 
     /** Core components every Linux program needs, in install order. */

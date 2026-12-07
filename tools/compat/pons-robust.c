@@ -17,9 +17,9 @@
  * /tmp/.pons-sockets/<local port>, which pons-lsof answers from.
  *
  * Loaded with LD_PRELOAD for Steam and everything it starts (Steam re-executes
- * itself and runs helpers through shells, so the variable must stay set). Box64
- * would also try to load LD_PRELOAD entries as x86 libraries, so inside Box64
- * the constructor removes this arm64 library from the variable.
+ * itself, Wine re-execs wine-preloader / steam.exe / game .exe under Box64,
+ * and games may load x86_64 steamclient.so via Box64, so the variable must
+ * stay set across execs; Box64 silently ignores non-x86_64 LD_PRELOAD entries).
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -170,28 +170,4 @@ __attribute__((constructor)) static void steamwebhelper_gl(void)
 {
     if (strcmp(program_invocation_short_name, "steamwebhelper") == 0)
         unsetenv("MESA_LOADER_DRIVER_OVERRIDE");
-}
-
-/* Inside Box64, hide this arm64 library from its x86 preload list. */
-__attribute__((constructor)) static void drop_from_preload(void)
-{
-    const char *preload = getenv("LD_PRELOAD");
-    if (!preload || strcmp(program_invocation_short_name, "box64") != 0)
-        return;
-    char *copy = strdup(preload), *out = calloc(1, strlen(preload) + 1);
-    if (!copy || !out) {
-        free(copy);
-        free(out);
-        return;
-    }
-    for (char *tok = strtok(copy, ": "); tok; tok = strtok(NULL, ": ")) {
-        if (strstr(tok, "libpons-robust.so"))
-            continue;
-        if (*out) strcat(out, ":");
-        strcat(out, tok);
-    }
-    if (*out) setenv("LD_PRELOAD", out, 1);
-    else unsetenv("LD_PRELOAD");
-    free(copy);
-    free(out);
 }

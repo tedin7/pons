@@ -89,7 +89,45 @@ static long fast_readlink(const char *host, char *buf, size_t size)
 
 static long fast_faccessat(const char *host, int mode, int flags)
 {
-    return pons_marked_syscall(SYS_faccessat2, (long)AT_FDCWD, (long)host, (long)mode, (long)flags, 0);
+    long r;
+    /* Android's untrusted_app seccomp-BPF blocks SYS_faccessat2 (439) with
+     * ENOSYS, while SYS_faccessat (48) is allowed. In a single-uid Android
+     * app uid == euid, so AT_EACCESS matches SYS_faccessat semantics. */
+    if ((flags & ~AT_EACCESS) == 0) {
+        r = pons_marked_syscall(SYS_faccessat, (long)AT_FDCWD, (long)host, (long)mode, 0, 0);
+    } else {
+        r = pons_marked_syscall(SYS_faccessat2, (long)AT_FDCWD, (long)host, (long)mode, (long)flags, 0);
+        if (r < 0 && errno == ENOSYS && (flags & AT_SYMLINK_NOFOLLOW)) {
+            struct stat st;
+            if (fast_fstatat(host, &st, AT_SYMLINK_NOFOLLOW) < 0)
+                return -1;
+            if (mode == F_OK)
+                return 0;
+            if (((mode & R_OK) && !(st.st_mode & 0444))
+                || ((mode & W_OK) && !(st.st_mode & 0222))
+                || ((mode & X_OK) && !(st.st_mode & 0111))) {
+                errno = EACCES;
+                return -1;
+            }
+            return 0;
+        }
+    }
+    if (r < 0 && errno == EACCES && (mode & X_OK)) {
+        /* Android 10+ (targetSdk >= 29) SELinux W^X denies file { execute }
+         * on app_data_file even for 0755 files, making raw faccessat(X_OK)
+         * fail with EACCES inside untrusted_app while proot -0 succeeds.
+         * Verify any non-X access bits first, then check execute mode bits on
+         * non-directory files (zero proot stops, full POSIX parity). */
+        int non_x = mode & ~X_OK;
+        if (non_x && pons_marked_syscall(SYS_faccessat, (long)AT_FDCWD, (long)host, (long)non_x, 0, 0) < 0)
+            return -1;
+        struct stat st;
+        int stflags = (flags & AT_SYMLINK_NOFOLLOW) ? AT_SYMLINK_NOFOLLOW : 0;
+        if (fast_fstatat(host, &st, stflags) == 0 && !S_ISDIR(st.st_mode) && (st.st_mode & 0111))
+            return 0;
+        errno = EACCES;
+    }
+    return r;
 }
 
 static long fast_fstat(int fd, struct stat *st)

@@ -12,6 +12,7 @@ set -eu
 PROTON_VERSION="${PROTON_VERSION:-11.0-3}"
 DXVK_VERSION="${DXVK_VERSION:-3.2}"
 MONO_VERSION="${MONO_VERSION:-11.3.0}"
+STEAM_BRIDGE_TAG="${STEAM_BRIDGE_TAG:-GE-Proton11-17}"
 
 WINE_TAR="wine-proton-${PROTON_VERSION}-amd64-wow64.tar.xz"
 WINE_URL="${WINE_URL:-https://github.com/Kron4ek/Wine-Builds/releases/download/proton-${PROTON_VERSION}/${WINE_TAR}}"
@@ -24,6 +25,12 @@ DXVK_SHA256="${DXVK_SHA256:-17449ed21602377971289eb2984750699825ac1bac3bbfa2426b
 MONO_TAR="wine-mono-${MONO_VERSION}-x86.tar.xz"
 MONO_URL="${MONO_URL:-https://github.com/wine-mono/wine-mono/releases/download/wine-mono-${MONO_VERSION}/${MONO_TAR}}"
 MONO_SHA256="${MONO_SHA256:-54a1b0111c3fe4b785eae688af94d27e64995707ad648b6fee8000381b80d298}"
+
+# Proton's lsteamclient (Windows<->Linux Steamworks IPC bridge) + steam.exe helper
+# matching Wine Proton 11.0 ABI (~1.2 MB compressed, extracts only those 5 files).
+BRIDGE_TAR="${STEAM_BRIDGE_TAG}-x86_64.tar.gz"
+BRIDGE_URL="${BRIDGE_URL:-https://github.com/GloriousEggroll/proton-ge-custom/releases/download/${STEAM_BRIDGE_TAG}/${BRIDGE_TAR}}"
+BRIDGE_SHA256="${BRIDGE_SHA256:-2ea856b78585da26858095001c2f41daae4b418c024d26aa752e7b260fe94c78}"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${OUT:-/root/pons-work/out}"
@@ -63,10 +70,12 @@ fetch() {
 WINE_ARCHIVE="${WINE_ARCHIVE:-$CACHE/$WINE_TAR}"
 DXVK_ARCHIVE="${DXVK_ARCHIVE:-$CACHE/$DXVK_TAR}"
 MONO_ARCHIVE="${MONO_ARCHIVE:-$CACHE/$MONO_TAR}"
+BRIDGE_ARCHIVE="${BRIDGE_ARCHIVE:-$CACHE/$BRIDGE_TAR}"
 
 fetch "$WINE_URL" "$WINE_ARCHIVE" "$WINE_SHA256"
 fetch "$DXVK_URL" "$DXVK_ARCHIVE" "$DXVK_SHA256"
 fetch "$MONO_URL" "$MONO_ARCHIVE" "$MONO_SHA256"
+fetch "$BRIDGE_URL" "$BRIDGE_ARCHIVE" "$BRIDGE_SHA256"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/pons-proton-build.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM
@@ -87,6 +96,18 @@ rm -rf "$STAGE/opt/pons/wine/include" "$STAGE/opt/pons/wine/share/man"
 
 [ -x "$STAGE/opt/pons/wine/bin/wine" ] || { echo "ERROR: bin/wine missing from $WINE_TAR" >&2; exit 1; }
 [ -x "$STAGE/opt/pons/wine/bin/wineserver" ] || { echo "ERROR: bin/wineserver missing from $WINE_TAR" >&2; exit 1; }
+
+echo "unpack    $BRIDGE_TAR (lsteamclient + steam.exe) -> /opt/pons/wine/lib/wine"
+tar -C "$STAGE/opt/pons/wine" --strip-components=2 -xzf "$BRIDGE_ARCHIVE" \
+    "${STEAM_BRIDGE_TAG}-x86_64/files/lib/wine/x86_64-unix/lsteamclient.so" \
+    "${STEAM_BRIDGE_TAG}-x86_64/files/lib/wine/x86_64-windows/lsteamclient.dll" \
+    "${STEAM_BRIDGE_TAG}-x86_64/files/lib/wine/x86_64-windows/steam.exe" \
+    "${STEAM_BRIDGE_TAG}-x86_64/files/lib/wine/i386-windows/lsteamclient.dll" \
+    "${STEAM_BRIDGE_TAG}-x86_64/files/lib/wine/i386-windows/steam.exe"
+[ -f "$STAGE/opt/pons/wine/lib/wine/x86_64-unix/lsteamclient.so" ] || {
+    echo "ERROR: lsteamclient.so missing after unpack" >&2
+    exit 1
+}
 
 echo "unpack    $MONO_TAR -> /opt/pons/wine/share/wine/mono"
 tar -C "$STAGE/opt/pons/wine/share/wine/mono" -xJf "$MONO_ARCHIVE"

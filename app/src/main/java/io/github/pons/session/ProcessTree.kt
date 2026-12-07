@@ -29,9 +29,22 @@ object ProcessTree {
             return d
         }
         parents.keys
-            .filter { it != root && depthOf(it) > 0 }
-            .sortedByDescending { depthOf(it) }
+            .filter { it != root && (depthOf(it) > 0 || isOrphanedSessionProcess(it, parents[it])) }
+            .sortedByDescending { depthOf(it).coerceAtLeast(0) }
             .forEach { pid -> runCatching { Os.kill(pid, OsConstants.SIGKILL) } }
+    }
+
+    /**
+     * Wine daemonises wineserver and child .exe processes (reparented to PPID 1),
+     * so walking only direct descendants of our PID leaves them alive and blocks
+     * the next launch on `wineserver -w`. Match only Pons/Wine/Steam Linux daemons
+     * owned by our UID so an interactive `run-as` shell is never touched.
+     */
+    private fun isOrphanedSessionProcess(pid: Int, ppid: Int?): Boolean {
+        if (ppid != 1) return false
+        val cmdline = runCatching { File("/proc/$pid/cmdline").readText() }.getOrNull() ?: return false
+        val lower = cmdline.lowercase()
+        return ORPHAN_MARKERS.any { lower.contains(it) }
     }
 
     /** pid -> parent pid for every process we may see (our own uid). */
@@ -48,4 +61,16 @@ object ProcessTree {
     }
 
     private const val MAX_DEPTH = 64
+    private val ORPHAN_MARKERS = listOf(
+        "wineserver",
+        ".exe",
+        "/opt/pons/",
+        "box64",
+        "libproot.so",
+        "steamwebhelper",
+        "/.local/share/steam/",
+        "pulseaudio",
+        "dbus-daemon",
+        "xvfb",
+    )
 }
