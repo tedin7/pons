@@ -38,11 +38,11 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
+#include <sys/xattr.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-
-#define PROOT_FASTPATH_MAGIC 0x48544150534e4f50ULL /* "PONSPATH", same as proot */
+#include "pons-syscall.h"
 #define MAX_BINDS 8
 #define MAX_SYMLINKS 40
 
@@ -50,6 +50,7 @@ struct bind {
     char guest[PATH_MAX];
     size_t guest_len;
     char host[PATH_MAX];
+    size_t host_len;
 };
 
 static int enabled;
@@ -71,32 +72,50 @@ static __thread int cwd_valid;
 
 static long fast_openat(const char *host, int flags, mode_t mode)
 {
-    return syscall(SYS_openat, AT_FDCWD, host, flags, mode, 0, PROOT_FASTPATH_MAGIC);
+    return pons_marked_syscall(SYS_openat, (long)AT_FDCWD, (long)host, (long)flags, (long)mode, 0);
 }
 
 static long fast_fstatat(const char *host, struct stat *st, int flags)
 {
-    return syscall(SYS_newfstatat, AT_FDCWD, host, st, flags, 0, PROOT_FASTPATH_MAGIC);
+    return pons_marked_syscall(SYS_newfstatat, (long)AT_FDCWD, (long)host, (long)st, (long)flags, 0);
 }
 
 static long fast_readlink(const char *host, char *buf, size_t size)
 {
-    return syscall(SYS_readlinkat, AT_FDCWD, host, buf, size, 0, PROOT_FASTPATH_MAGIC);
+    return pons_marked_syscall(SYS_readlinkat, (long)AT_FDCWD, (long)host, (long)buf, (long)size, 0);
 }
 
 static long fast_faccessat(const char *host, int mode, int flags)
 {
-    return syscall(SYS_faccessat2, AT_FDCWD, host, mode, flags, 0, PROOT_FASTPATH_MAGIC);
+    return pons_marked_syscall(SYS_faccessat2, (long)AT_FDCWD, (long)host, (long)mode, (long)flags, 0);
 }
 
 static long fast_fstat(int fd, struct stat *st)
 {
-    return syscall(SYS_fstat, fd, st, 0, 0, 0, PROOT_FASTPATH_MAGIC);
+    return pons_marked_syscall(SYS_fstat, (long)fd, (long)st, 0, 0, 0);
 }
+
+static long fast_close(int fd)
+{
+    return pons_marked_syscall(SYS_close, (long)fd, 0, 0, 0, 0);
+}
+
+#ifdef SYS_statx
+static long fast_statx(const char *host, int flags, unsigned int mask, struct statx *stx)
+{
+    return pons_marked_syscall(SYS_statx, (long)AT_FDCWD, (long)host, (long)flags, (long)mask, (long)stx);
+}
+#endif
 
 static void set_fd_path(long fd, const char *guest)
 {
-    char *copy = guest ? strdup(guest) : NULL;
+    if (!guest) {
+        if (__builtin_expect(__atomic_load_n(&fd_paths[fd], __ATOMIC_RELAXED) == NULL, 1))
+            return;
+        free(__atomic_exchange_n(&fd_paths[fd], NULL, __ATOMIC_ACQ_REL));
+        return;
+    }
+    char *copy = strdup(guest);
     free(__atomic_exchange_n(&fd_paths[fd], copy, __ATOMIC_ACQ_REL));
 }
 
@@ -115,6 +134,8 @@ static int forget_fd(int fd)
         return 0;
     set_fd_path(fd, NULL);
     unsigned char bit = (unsigned char)(1u << (fd % 8));
+    if (!(__atomic_load_n(&fast_fds[fd / 8], __ATOMIC_RELAXED) & bit))
+        return 0;
     return __atomic_fetch_and(&fast_fds[fd / 8], (unsigned char)~bit, __ATOMIC_RELAXED) & bit;
 }
 
@@ -149,8 +170,10 @@ __attribute__((constructor)) static void fastpath_init(void)
             memcpy(bd->guest, p, eq - p);
             bd->guest[eq - p] = '\0';
             bd->guest_len = eq - p;
-            memcpy(bd->host, eq + 1, len - (eq - p) - 1);
-            bd->host[len - (eq - p) - 1] = '\0';
+            size_t hlen = len - (eq - p) - 1;
+            memcpy(bd->host, eq + 1, hlen);
+            bd->host[hlen] = '\0';
+            bd->host_len = hlen;
         }
         p = end ? end + 1 : NULL;
     }
@@ -167,47 +190,142 @@ __attribute__((constructor)) static void fastpath_init(void)
 /* ---- guest -> host path resolution ---- */
 
 /* Paths proot must keep handling: kernel views whose symlinks need its rewriting. */
-static int is_special(const char *guest)
+static inline int is_special(const char *guest)
 {
-    static const char *const special[] = { "/proc", "/dev", "/sys" };
-    for (size_t i = 0; i < sizeof special / sizeof special[0]; i++) {
-        size_t n = strlen(special[i]);
-        if (strncmp(guest, special[i], n) == 0 && (guest[n] == '\0' || guest[n] == '/'))
-            return 1;
+    if (guest[0] != '/')
+        return 0;
+    switch (guest[1]) {
+    case 'p':
+        return guest[2] == 'r' && guest[3] == 'o' && guest[4] == 'c'
+            && (guest[5] == '\0' || guest[5] == '/');
+    case 'd':
+        return guest[2] == 'e' && guest[3] == 'v'
+            && (guest[4] == '\0' || guest[4] == '/');
+    case 's':
+        return guest[2] == 'y' && guest[3] == 's'
+            && (guest[4] == '\0' || guest[4] == '/');
+    default:
+        return 0;
     }
-    return 0;
 }
 
-/* Maps a canonical guest path to the host. Returns 0, or -1 when it should go to proot. */
-static int map_to_host(const char *guest, char *host)
+/* Maps a canonical guest path of length @glen to the host without snprintf. */
+static inline int map_to_host_len(const char *guest, size_t glen, char *host)
 {
     const struct bind *best = NULL;
     for (int i = 0; i < nbinds; i++) {
         const struct bind *bd = &binds[i];
-        if (strncmp(guest, bd->guest, bd->guest_len) == 0
+        if (glen >= bd->guest_len
             && (guest[bd->guest_len] == '\0' || guest[bd->guest_len] == '/')
+            && memcmp(guest, bd->guest, bd->guest_len) == 0
             && (!best || bd->guest_len > best->guest_len))
             best = bd;
     }
     if (best) {
-        if (snprintf(host, PATH_MAX, "%s%s", best->host, guest + best->guest_len) >= PATH_MAX)
+        size_t tail = glen - best->guest_len;
+        if (best->host_len + tail >= PATH_MAX)
             return -1;
+        memcpy(host, best->host, best->host_len);
+        memcpy(host + best->host_len, guest + best->guest_len, tail + 1);
         return 0;
     }
     if (is_special(guest))
         return -1;
-    if (snprintf(host, PATH_MAX, "%s%s", root, guest) >= PATH_MAX)
+    if (root_len + glen >= PATH_MAX)
         return -1;
+    memcpy(host, root, root_len);
+    memcpy(host + root_len, guest, glen + 1);
+    return 0;
+}
+
+static int map_to_host(const char *guest, char *host)
+{
+    return map_to_host_len(guest, strlen(guest), host);
+}
+
+/* Reverse of map_to_host_len: translate a host path back into a guest path. */
+static int host_to_guest(const char *host_path, char *guest_out, size_t out_sz)
+{
+    size_t hlen = strlen(host_path);
+    const struct bind *best = NULL;
+    for (int i = 0; i < nbinds; i++) {
+        const struct bind *bd = &binds[i];
+        if (hlen >= bd->host_len
+            && (host_path[bd->host_len] == '\0' || host_path[bd->host_len] == '/')
+            && memcmp(host_path, bd->host, bd->host_len) == 0
+            && (!best || bd->host_len > best->host_len))
+            best = bd;
+    }
+    if (best) {
+        size_t tail = hlen - best->host_len;
+        if (best->guest_len + tail >= out_sz)
+            return -1;
+        memcpy(guest_out, best->guest, best->guest_len);
+        memcpy(guest_out + best->guest_len, host_path + best->host_len, tail + 1);
+        return 0;
+    }
+    if (hlen >= root_len
+        && (host_path[root_len] == '\0' || host_path[root_len] == '/')
+        && memcmp(host_path, root, root_len) == 0) {
+        if (host_path[root_len] == '\0') {
+            if (out_sz < 2)
+                return -1;
+            guest_out[0] = '/';
+            guest_out[1] = '\0';
+            return 0;
+        }
+        size_t tail = hlen - root_len;
+        if (tail >= out_sz)
+            return -1;
+        memcpy(guest_out, host_path + root_len, tail + 1);
+        return 0;
+    }
+    return -1;
+}
+
+static int has_deleted_suffix(const char *s, size_t len)
+{
+    return len >= 10 && memcmp(s + len - 10, " (deleted)", 10) == 0;
+}
+
+static int fmt_proc_self_fd(int fd, char *buf)
+{
+    if (fd < 0)
+        return -1;
+    memcpy(buf, "/proc/self/fd/", 14);
+    char rev[16];
+    int n = 0;
+    unsigned int v = (unsigned int)fd;
+    do {
+        rev[n++] = (char)('0' + (v % 10));
+        v /= 10;
+    } while (v);
+    for (int i = 0; i < n; i++)
+        buf[14 + i] = rev[n - 1 - i];
+    buf[14 + n] = '\0';
     return 0;
 }
 
 static int guest_cwd(char *out)
 {
     if (!cwd_valid) {
-        /* getcwd goes through proot, which returns the guest path. */
-        if (!getcwd(cwd_cache, sizeof cwd_cache) || cwd_cache[0] != '/')
-            return -1;
-        cwd_valid = 1;
+        char tmp[PATH_MAX];
+        long n = fast_readlink("/proc/self/cwd", tmp, sizeof tmp - 1);
+        if (n > 0 && n < (long)sizeof tmp) {
+            tmp[n] = '\0';
+            if (!has_deleted_suffix(tmp, (size_t)n)
+                && host_to_guest(tmp, cwd_cache, sizeof cwd_cache) == 0) {
+                cwd_valid = 1;
+            }
+        }
+        if (!cwd_valid) {
+            static char *(*real_getcwd_fn)(char *, size_t);
+            if (!real_getcwd_fn)
+                real_getcwd_fn = (char *(*)(char *, size_t))dlsym(RTLD_NEXT, "getcwd");
+            if (!real_getcwd_fn || !real_getcwd_fn(cwd_cache, sizeof cwd_cache) || cwd_cache[0] != '/')
+                return -1;
+            cwd_valid = 1;
+        }
     }
     strcpy(out, cwd_cache);
     return 0;
@@ -221,19 +339,37 @@ static int map_to_host(const char *guest, char *host);
  */
 static int dir_path(int dirfd, char *out)
 {
-    if (dirfd < 0 || dirfd >= MAX_FAST_FD)
+    if (dirfd < 0)
         return -1;
-    char *known = __atomic_exchange_n(&fd_paths[dirfd], NULL, __ATOMIC_ACQ_REL);
-    if (!known)
-        return -1;
-    int ok = strlen(known) < PATH_MAX;
-    if (ok)
-        strcpy(out, known);
-    char *other = NULL;
-    if (!__atomic_compare_exchange_n(&fd_paths[dirfd], &other, known, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-        free(known); /* replaced meanwhile: the newer entry wins */
-    if (!ok)
-        return -1;
+    int have_path = 0;
+    if (dirfd < MAX_FAST_FD) {
+        char *known = __atomic_exchange_n(&fd_paths[dirfd], NULL, __ATOMIC_ACQ_REL);
+        if (known) {
+            int ok = strlen(known) < PATH_MAX;
+            if (ok) {
+                strcpy(out, known);
+                have_path = 1;
+            }
+            char *other = NULL;
+            if (!__atomic_compare_exchange_n(&fd_paths[dirfd], &other, known, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                free(known); /* replaced meanwhile: the newer entry wins */
+        }
+    }
+    if (!have_path) {
+        /* Wine receives dirfds via SCM_RIGHTS or moves them via F_DUPFD_CLOEXEC:
+         * resolve via host /proc/self/fd/<dirfd> without hitting proot. */
+        char pbuf[32], tmp[PATH_MAX];
+        if (fmt_proc_self_fd(dirfd, pbuf) < 0)
+            return -1;
+        long n = fast_readlink(pbuf, tmp, sizeof tmp - 1);
+        if (n <= 0 || n >= (long)sizeof tmp)
+            return -1;
+        tmp[n] = '\0';
+        if (has_deleted_suffix(tmp, (size_t)n))
+            return -1;
+        if (host_to_guest(tmp, out, PATH_MAX) < 0)
+            return -1;
+    }
     char host[PATH_MAX];
     struct stat by_fd, by_path;
     if (map_to_host(out, host) < 0 || fast_fstat(dirfd, &by_fd) != 0
@@ -249,117 +385,214 @@ static int dir_path(int dirfd, char *out)
  * Writes the host path to @host and, when @guest is not NULL, the canonical guest
  * path. Returns 0, or -1 to let proot handle the call.
  */
-static int resolve_at(int dirfd, const char *path, int follow_last, char *host, char *guest)
+static int resolve_at_ex(int dirfd, const char *path, int follow_last,
+                         char *host, char *guest, struct stat *out_st, int *have_st)
 {
-    char todo[PATH_MAX * 2];   /* components still to walk, '/'-separated */
+    char todo[PATH_MAX * 2];   /* populated only for relative paths or symlinks */
     char done[PATH_MAX];       /* canonical guest path walked so far */
+    size_t dlen = 0;
     int links = 0;
+    int st_valid = 0;
+    int host_in_root = 1;      /* 1 when host[0..root_len-1] == root and tracks done */
+    struct stat last_st;
 
+    if (have_st)
+        *have_st = 0;
     if (!enabled || !path || !path[0])
         return -1;
-    if (strlen(path) >= PATH_MAX)
-        return -1;
+
+    const char *p;
     if (path[0] == '/') {
-        strcpy(todo, path);
+        p = path;
     } else {
+        size_t plen = strlen(path);
+        if (plen >= PATH_MAX)
+            return -1;
         char base[PATH_MAX];
         if (dirfd == AT_FDCWD ? guest_cwd(base) < 0 : dir_path(dirfd, base) < 0)
             return -1;
-        if (snprintf(todo, sizeof todo, "%s/%s", base, path) >= (int)sizeof todo)
+        size_t blen = strlen(base);
+        if (blen + 1 + plen >= sizeof todo)
             return -1;
+        memcpy(todo, base, blen);
+        todo[blen] = '/';
+        memcpy(todo + blen + 1, path, plen + 1);
+        p = todo;
     }
     done[0] = '\0';
+    memcpy(host, root, root_len);
 
-    char *p = todo;
     while (*p) {
         while (*p == '/')
             p++;
         if (!*p)
             break;
-        char *slash = strchr(p, '/');
-        size_t len = slash ? (size_t)(slash - p) : strlen(p);
-        int last = !slash || slash[strspn(slash, "/")] == '\0';
+        const char *q = p;
+        while (*q && *q != '/')
+            q++;
+        size_t len = (size_t)(q - p);
+        const char *slash = (*q == '/') ? q : NULL;
+        const char *after = slash;
+        if (after) {
+            while (*after == '/')
+                after++;
+        }
+        int last = !after || *after == '\0';
 
         if (len == 1 && p[0] == '.') {
-            p += len;
+            st_valid = 0;
+            p = q;
             continue;
         }
         if (len == 2 && p[0] == '.' && p[1] == '.') {
-            char *cut = strrchr(done, '/');
-            if (cut)
-                *cut = '\0';
-            p += len;
+            st_valid = 0;
+            while (dlen > 0 && done[dlen - 1] != '/')
+                dlen--;
+            if (dlen > 0)
+                dlen--;
+            done[dlen] = '\0';
+            host_in_root = (dlen == 0);
+            if (host_in_root)
+                memcpy(host, root, root_len);
+            p = q;
             continue;
         }
-        size_t dlen = strlen(done);
         if (dlen + 1 + len >= PATH_MAX)
             return -1;
-        done[dlen] = '/';
-        memcpy(done + dlen + 1, p, len);
-        done[dlen + 1 + len] = '\0';
-        p += len;
+        size_t prev_dlen = dlen;
+        done[dlen++] = '/';
+        memcpy(done + dlen, p, len);
+        dlen += len;
+        done[dlen] = '\0';
+        p = q;
 
         if (is_special(done))
             return -1;
-        if (last && !follow_last)
+        if (last && !follow_last) {
+            st_valid = 0;
             break;
+        }
 
-        char h[PATH_MAX];
-        struct stat st;
-        if (map_to_host(done, h) < 0)
-            return -1;
-        if (fast_fstatat(h, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        /* Check if a bind could match; if not, append incrementally onto host (O(1) per step). */
+        int bind_hit = 0;
+        for (int i = 0; i < nbinds; i++) {
+            const struct bind *bd = &binds[i];
+            if (dlen >= bd->guest_len
+                && (done[bd->guest_len] == '\0' || done[bd->guest_len] == '/')
+                && memcmp(done, bd->guest, bd->guest_len) == 0) {
+                bind_hit = 1;
+                break;
+            }
+        }
+        if (bind_hit || !host_in_root) {
+            host_in_root = 0;
+            if (map_to_host_len(done, dlen, host) < 0)
+                return -1;
+        } else {
+            if (root_len + dlen >= PATH_MAX)
+                return -1;
+            host[root_len + prev_dlen] = '/';
+            memcpy(host + root_len + prev_dlen + 1, done + prev_dlen + 1, len + 1);
+        }
+
+        if (fast_fstatat(host, &last_st, AT_SYMLINK_NOFOLLOW) != 0) {
+            st_valid = 0;
             if (errno == ENOENT || errno == ENOTDIR)
                 break; /* the kernel reports the same error on the full path */
             return -1;
         }
-        if (!S_ISLNK(st.st_mode))
+        if (!S_ISLNK(last_st.st_mode)) {
+            if (slash && !S_ISDIR(last_st.st_mode))
+                return -1; /* let kernel/proot report ENOTDIR on trailing slash */
+            st_valid = 1;
             continue;
+        }
 
+        st_valid = 0;
         if (++links > MAX_SYMLINKS)
             return -1;
         char target[PATH_MAX];
-        long n = fast_readlink(h, target, sizeof target - 1);
+        long n = fast_readlink(host, target, sizeof target - 1);
         if (n <= 0)
             return -1;
         target[n] = '\0';
+        size_t tlen = (size_t)n;
         /* link2symlink stores host paths into the rootfs: take them back to the guest. */
-        if (strncmp(target, root, root_len) == 0 && target[root_len] == '/')
-            memmove(target, target + root_len, strlen(target + root_len) + 1);
-
-        char rest[PATH_MAX * 2];
-        if (snprintf(rest, sizeof rest, "%s", p) >= (int)sizeof rest)
-            return -1;
-        if (target[0] == '/') {
-            done[0] = '\0';
-        } else {
-            char *cut = strrchr(done, '/');
-            if (cut)
-                *cut = '\0';
+        if (tlen > root_len && memcmp(target, root, root_len) == 0 && target[root_len] == '/') {
+            tlen -= root_len;
+            memmove(target, target + root_len, tlen + 1);
         }
-        if (snprintf(todo, sizeof todo, "%s/%s", target, rest) >= (int)sizeof todo)
+
+        size_t rlen = strlen(p);
+        if (tlen + 1 + rlen >= sizeof todo)
             return -1;
+        char rest[PATH_MAX * 2];
+        memcpy(rest, p, rlen + 1);
+        if (target[0] == '/') {
+            dlen = 0;
+            done[0] = '\0';
+            host_in_root = 1;
+            memcpy(host, root, root_len);
+        } else {
+            while (dlen > 0 && done[dlen - 1] != '/')
+                dlen--;
+            if (dlen > 0)
+                dlen--;
+            done[dlen] = '\0';
+            if (host_in_root)
+                host[root_len + dlen] = '\0';
+        }
+        memcpy(todo, target, tlen);
+        if (rlen > 0) {
+            todo[tlen] = '/';
+            memcpy(todo + tlen + 1, rest, rlen + 1);
+        } else {
+            todo[tlen] = '\0';
+        }
         p = todo;
     }
-    if (!done[0])
-        strcpy(done, "/");
+    if (dlen == 0) {
+        done[0] = '/';
+        done[1] = '\0';
+        dlen = 1;
+        st_valid = 0;
+    }
     /* Keep the rest of the path as given once a component is missing. */
     if (*p) {
-        size_t dlen = strlen(done);
-        if (dlen + 1 + strlen(p) >= PATH_MAX)
-            return -1;
-        if (done[dlen - 1] != '/')
-            done[dlen++] = '/';
-        strcpy(done + dlen, p + strspn(p, "/"));
+        while (*p == '/')
+            p++;
+        if (*p) {
+            st_valid = 0;
+            size_t rlen = strlen(p);
+            if (dlen + 1 + rlen >= PATH_MAX)
+                return -1;
+            if (done[dlen - 1] != '/')
+                done[dlen++] = '/';
+            memcpy(done + dlen, p, rlen + 1);
+            dlen += rlen;
+        }
     }
     if (guest)
-        strcpy(guest, done);
-    return map_to_host(done, host);
+        memcpy(guest, done, dlen + 1);
+    if (st_valid) {
+        /* host already holds map_to_host_len(done, dlen) from the final component! */
+        if (out_st && have_st) {
+            *out_st = last_st;
+            *have_st = 1;
+        }
+        return 0;
+    }
+    return map_to_host_len(done, dlen, host);
+}
+
+static int resolve_at(int dirfd, const char *path, int follow_last, char *host, char *guest)
+{
+    return resolve_at_ex(dirfd, path, follow_last, host, guest, NULL, NULL);
 }
 
 static int resolve(const char *path, int follow_last, char *host)
 {
-    return resolve_at(AT_FDCWD, path, follow_last, host, NULL);
+    return resolve_at_ex(AT_FDCWD, path, follow_last, host, NULL, NULL, NULL);
 }
 
 /* ---- the libc functions ---- */
@@ -383,15 +616,50 @@ int fchdir(int fd)
     return real_fchdir(fd);
 }
 
+char *getcwd(char *buf, size_t size)
+{
+    if (enabled) {
+        char tmp[PATH_MAX];
+        if (guest_cwd(tmp) == 0) {
+            size_t len = strlen(tmp) + 1;
+            if (!buf) {
+                size_t alloc = size ? size : len;
+                if (alloc < len) {
+                    errno = ERANGE;
+                    return NULL;
+                }
+                char *res = malloc(alloc);
+                if (!res) {
+                    errno = ENOMEM;
+                    return NULL;
+                }
+                memcpy(res, tmp, len);
+                return res;
+            }
+            if (size < len) {
+                errno = ERANGE;
+                return NULL;
+            }
+            memcpy(buf, tmp, len);
+            return buf;
+        }
+    }
+    REAL(getcwd);
+    return real_getcwd(buf, size);
+}
+
 static int open_common(int dirfd, const char *path, int flags, mode_t mode, int *handled)
 {
     char host[PATH_MAX], guest[PATH_MAX];
+    struct stat st;
+    int have_st = 0;
     *handled = 0;
-    if (resolve_at(dirfd, path, !(flags & O_NOFOLLOW), host, guest) < 0)
+    if (resolve_at_ex(dirfd, path, !(flags & O_NOFOLLOW), host, guest, &st, &have_st) < 0)
         return -1;
     *handled = 1;
     long fd = fast_openat(host, flags, mode);
-    remember_fd(fd, guest);
+    int maybe_dir = (flags & O_DIRECTORY) || !have_st || S_ISDIR(st.st_mode);
+    remember_fd(fd, maybe_dir ? guest : NULL);
     return (int)fd;
 }
 
@@ -434,18 +702,40 @@ DEFINE_OPENAT(openat64)
 
 /* Fortified variants (_FORTIFY_SOURCE builds call these). */
 /*
- * Closes always go through proot: closing a file behind its back makes a later
- * rename(2) of that file fail with ENOENT (create, close, rename is how Mesa
- * publishes its present file, so no game frame ever reached the screen).
+ * Descriptors opened via fast_openat were never seen by proot, so proot holds
+ * no state for them (no auxv_fd, no netlink, no shadow pipe) and close() can
+ * safely bypass proot as long as x5 is cleared after svc #0 (pons-syscall.h).
+ * Also intercept dup2/dup3 so overwriting a fast fd drops its fast-close bit.
  */
 void pons_sockfast_closing(int fd); /* pons-sockfast.c */
 
 int close(int fd)
 {
-    forget_fd(fd);
     pons_sockfast_closing(fd);
+    if (forget_fd(fd))
+        return (int)fast_close(fd);
     REAL(close);
     return real_close(fd);
+}
+
+int dup2(int oldfd, int newfd)
+{
+    if (oldfd != newfd) {
+        forget_fd(newfd);
+        pons_sockfast_closing(newfd);
+    }
+    REAL(dup2);
+    return real_dup2(oldfd, newfd);
+}
+
+int dup3(int oldfd, int newfd, int flags)
+{
+    if (oldfd != newfd) {
+        forget_fd(newfd);
+        pons_sockfast_closing(newfd);
+    }
+    REAL(dup3);
+    return real_dup3(oldfd, newfd, flags);
 }
 
 int __open_2(const char *path, int flags) { return open(path, flags); }
@@ -456,12 +746,17 @@ int __openat64_2(int dirfd, const char *path, int flags) { return openat64(dirfd
 static int stat_common(int dirfd, const char *path, struct stat *st, int flags, int *handled)
 {
     char host[PATH_MAX];
+    int have_st = 0;
     *handled = 0;
     if (flags & AT_EMPTY_PATH)
         return -1;
-    if (resolve_at(dirfd, path, !(flags & AT_SYMLINK_NOFOLLOW), host, NULL) < 0)
+    if (resolve_at_ex(dirfd, path, !(flags & AT_SYMLINK_NOFOLLOW), host, NULL, st, &have_st) < 0)
         return -1;
     *handled = 1;
+    if (have_st) {
+        fake_root(st);
+        return 0;
+    }
     int r = (int)fast_fstatat(host, st, flags & (AT_NO_AUTOMOUNT | AT_SYMLINK_NOFOLLOW));
     if (r == 0)
         fake_root(st);
@@ -532,20 +827,61 @@ int faccessat(int dirfd, const char *path, int mode, int flags)
     return real_faccessat(dirfd, path, mode, flags);
 }
 
+static int is_proc_self_fd_path(const char *path)
+{
+    const char *p = NULL;
+    if (strncmp(path, "/proc/self/fd/", 14) == 0)
+        p = path + 14;
+    else if (strncmp(path, "/proc/thread-self/fd/", 21) == 0)
+        p = path + 21;
+    if (!p || !*p)
+        return 0;
+    while (*p) {
+        if (*p < '0' || *p > '9')
+            return 0;
+        p++;
+    }
+    return 1;
+}
+
 static ssize_t readlink_common(int dirfd, const char *path, char *buf, size_t size, int *handled)
 {
     char host[PATH_MAX];
     *handled = 0;
+    /* Wine calls readlink("/proc/self/fd/N") thousands of times (for NtQueryObject/paths). */
+    if (enabled && dirfd == AT_FDCWD && path && is_proc_self_fd_path(path)) {
+        char tmp[PATH_MAX], guest[PATH_MAX];
+        long n = fast_readlink(path, tmp, sizeof tmp - 1);
+        if (n < 0) {
+            *handled = 1;
+            return -1;
+        }
+        tmp[n] = '\0';
+        const char *out = NULL;
+        if (host_to_guest(tmp, guest, sizeof guest) == 0) {
+            out = guest;
+        } else if (tmp[0] != '/' || strncmp(tmp, "/dev/", 5) == 0
+                   || strncmp(tmp, "/proc/", 6) == 0 || strncmp(tmp, "/sys/", 5) == 0) {
+            out = tmp;
+        }
+        if (out) {
+            *handled = 1;
+            size_t len = strlen(out);
+            if (len > size)
+                len = size;
+            memcpy(buf, out, len);
+            return (ssize_t)len;
+        }
+        return -1;
+    }
     if (resolve_at(dirfd, path, 0, host, NULL) == 0) {
         *handled = 1;
-        char tmp[PATH_MAX];
+        char tmp[PATH_MAX], guest[PATH_MAX];
         long n = fast_readlink(host, tmp, sizeof tmp - 1);
         if (n < 0)
             return -1;
         tmp[n] = '\0';
-        const char *out = tmp;
-        if (strncmp(tmp, root, root_len) == 0 && tmp[root_len] == '/')
-            out = tmp + root_len;
+        const char *out = (host_to_guest(tmp, guest, sizeof guest) == 0) ? guest : tmp;
         size_t len = strlen(out);
         if (len > size)
             len = size;
@@ -672,7 +1008,7 @@ static void fix_l2s_type(struct pons_dir *pd, struct pons_dirent *e)
 static struct dirent *pons_readdir(struct pons_dir *pd)
 {
     if (pd->pos >= pd->len) {
-        long n = syscall(SYS_getdents64, pd->fd, pd->buf, sizeof pd->buf, 0, 0, PROOT_FASTPATH_MAGIC);
+        long n = pons_marked_syscall(SYS_getdents64, (long)pd->fd, (long)pd->buf, (long)sizeof pd->buf, 0, 0);
         if (n <= 0)
             return NULL; /* end (errno untouched) or error (errno set) */
         pd->len = (size_t)n;
@@ -700,7 +1036,7 @@ DIR *opendir(const char *path)
         if (pd == MAP_FAILED)
             pd = NULL;
         if (!pd) {
-            close(fd);
+            fast_close(fd);
             errno = ENOMEM;
             return NULL;
         }
@@ -714,6 +1050,29 @@ DIR *opendir(const char *path)
     }
     REAL(opendir);
     return real_opendir(path);
+}
+
+DIR *fdopendir(int fd)
+{
+    char guest[PATH_MAX], host[PATH_MAX];
+    if (enabled && fd >= 0 && fd < MAX_FAST_FD
+        && (__atomic_load_n(&fast_fds[fd / 8], __ATOMIC_RELAXED) & (1u << (fd % 8)))
+        && dir_path(fd, guest) == 0 && map_to_host(guest, host) == 0) {
+        struct pons_dir *pd = mmap(NULL, sizeof *pd, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (pd == MAP_FAILED) {
+            errno = ENOMEM;
+            return NULL;
+        }
+        pd->magic = PONS_DIR_MAGIC;
+        pd->fd = fd;
+        pd->pos = pd->len = 0;
+        pd->last_off = 0;
+        strcpy(pd->host, host);
+        return (DIR *)pd;
+    }
+    REAL(fdopendir);
+    return real_fdopendir(fd);
 }
 
 struct dirent *readdir(DIR *d)
@@ -763,9 +1122,8 @@ int closedir(DIR *d)
 {
     struct pons_dir *pd = as_pons_dir(d);
     if (pd) {
-        forget_fd(pd->fd);
-        REAL(close);
-        int r = real_close(pd->fd);
+        pons_sockfast_closing(pd->fd);
+        int r = forget_fd(pd->fd) ? (int)fast_close(pd->fd) : (close(pd->fd));
         pd->magic = 0;
         munmap(pd, sizeof *pd);
         return r;
@@ -818,10 +1176,10 @@ void seekdir(DIR *d, long loc)
     real_seekdir(d, loc);
 }
 
-/* fstat of a descriptor we opened: proot (fake root) would stop to fix the owner. */
+/* fstat has no path: proot only stops to fix fake-root owners, so any fd can use fast_fstat. */
 int fstat(int fd, struct stat *st)
 {
-    if (fd >= 0 && fd < MAX_FAST_FD && (fast_fds[fd / 8] & (1u << (fd % 8)))) {
+    if (enabled && fd >= 0) {
         int r = (int)fast_fstat(fd, st);
         if (r == 0)
             fake_root(st);
@@ -832,14 +1190,49 @@ int fstat(int fd, struct stat *st)
 }
 
 int fstat64(int fd, struct stat64 *st) { return fstat(fd, (struct stat *)st); }
+int __fxstat(int ver, int fd, struct stat *st) { (void)ver; return fstat(fd, st); }
+int __fxstat64(int ver, int fd, struct stat64 *st) { (void)ver; return fstat64(fd, st); }
+
+#ifdef SYS_statx
+int statx(int dirfd, const char *path, int flags, unsigned int mask, struct statx *stx)
+{
+    if (enabled && (flags & AT_EMPTY_PATH) && (!path || !path[0])
+        && dirfd >= 0 && dirfd < MAX_FAST_FD
+        && (__atomic_load_n(&fast_fds[dirfd / 8], __ATOMIC_RELAXED) & (1u << (dirfd % 8)))) {
+        int r = (int)pons_marked_syscall(SYS_statx, (long)dirfd, (long)"", (long)flags, (long)mask, (long)stx);
+        if (r == 0) {
+            if (stx->stx_uid == host_uid)
+                stx->stx_uid = 0;
+            if (stx->stx_gid == host_gid)
+                stx->stx_gid = 0;
+        }
+        return r;
+    }
+    char host[PATH_MAX];
+    if (!(flags & AT_EMPTY_PATH) && path && path[0]
+        && resolve_at(dirfd, path, !(flags & AT_SYMLINK_NOFOLLOW), host, NULL) == 0) {
+        int r = (int)fast_statx(host, flags & (AT_NO_AUTOMOUNT | AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_TYPE), mask, stx);
+        if (r == 0) {
+            if (stx->stx_uid == host_uid)
+                stx->stx_uid = 0;
+            if (stx->stx_gid == host_gid)
+                stx->stx_gid = 0;
+        }
+        return r;
+    }
+    REAL(statx);
+    return real_statx(dirfd, path, flags, mask, stx);
+}
+#endif
 
 /* realpath walks the path with lstat/readlink, one proot stop each: resolve it here. */
 char *realpath(const char *path, char *resolved)
 {
     char host[PATH_MAX], guest[PATH_MAX];
     struct stat st;
-    if (path && resolve_at(AT_FDCWD, path, 1, host, guest) == 0) {
-        if (fast_fstatat(host, &st, 0) != 0)
+    int have_st = 0;
+    if (path && resolve_at_ex(AT_FDCWD, path, 1, host, guest, &st, &have_st) == 0) {
+        if (!have_st && fast_fstatat(host, &st, 0) != 0)
             return NULL; /* errno from the kernel, like realpath */
         if (!resolved)
             return strdup(guest);
@@ -862,7 +1255,7 @@ int statfs(const char *path, struct statfs *buf)
 {
     char host[PATH_MAX];
     if (resolve(path, 1, host) == 0)
-        return (int)syscall(SYS_statfs, host, buf, 0, 0, 0, PROOT_FASTPATH_MAGIC);
+        return (int)pons_marked_syscall(SYS_statfs, (long)host, (long)buf, 0, 0, 0);
     REAL(statfs);
     return real_statfs(path, buf);
 }
@@ -878,7 +1271,7 @@ int statvfs(const char *path, struct statvfs *buf)
             return -1;
         int r = fstatvfs(fd, buf);
         int saved = errno;
-        close(fd);
+        fast_close(fd);
         errno = saved;
         return r;
     }
@@ -890,3 +1283,39 @@ int statvfs64(const char *path, struct statvfs64 *buf) { return statvfs(path, (s
 
 int euidaccess(const char *path, int mode) { return faccessat(AT_FDCWD, path, mode, AT_EACCESS); }
 int eaccess(const char *path, int mode) { return faccessat(AT_FDCWD, path, mode, AT_EACCESS); }
+
+int fstatfs(int fd, struct statfs *buf)
+{
+    if (enabled && fd >= 0)
+        return (int)pons_marked_syscall(SYS_fstatfs, (long)fd, (long)buf, 0, 0, 0);
+    REAL(fstatfs);
+    return real_fstatfs(fd, buf);
+}
+
+int fstatfs64(int fd, struct statfs64 *buf) { return fstatfs(fd, (struct statfs *)buf); }
+
+ssize_t getxattr(const char *path, const char *name, void *value, size_t size)
+{
+    char host[PATH_MAX];
+    if (resolve(path, 1, host) == 0)
+        return pons_marked_syscall(SYS_getxattr, (long)host, (long)name, (long)value, (long)size, 0);
+    REAL(getxattr);
+    return real_getxattr(path, name, value, size);
+}
+
+ssize_t lgetxattr(const char *path, const char *name, void *value, size_t size)
+{
+    char host[PATH_MAX];
+    if (resolve(path, 0, host) == 0)
+        return pons_marked_syscall(SYS_lgetxattr, (long)host, (long)name, (long)value, (long)size, 0);
+    REAL(lgetxattr);
+    return real_lgetxattr(path, name, value, size);
+}
+
+ssize_t fgetxattr(int fd, const char *name, void *value, size_t size)
+{
+    if (enabled && fd >= 0)
+        return pons_marked_syscall(SYS_fgetxattr, (long)fd, (long)name, (long)value, (long)size, 0);
+    REAL(fgetxattr);
+    return real_fgetxattr(fd, name, value, size);
+}

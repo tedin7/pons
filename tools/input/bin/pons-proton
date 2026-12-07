@@ -54,13 +54,26 @@ if [ -f "$HOME/.config/pons/box64-tuned.env" ]; then
     . "$HOME/.config/pons/box64-tuned.env"
 fi
 export BOX64_NOBANNER="${BOX64_NOBANNER:-1}"
+export BOX64_DYNACACHE="${BOX64_DYNACACHE:-1}"
+# WoW64 / Wine manages its own 32-bit address space; disabling BOX64_MMAP32
+# avoids 32-bit mmap exhaustion under Android.
+export BOX64_MMAP32="${BOX64_MMAP32:-0}"
 
-# Android / proot kernels lack ntsync/futex_waitv and cap open fds tightly,
-# so keep esync and fsync off by default (still overridable via env).
-export WINEESYNC="${WINEESYNC:-0}"
-export WINEFSYNC="${WINEFSYNC:-0}"
-export PROTON_NO_ESYNC="${PROTON_NO_ESYNC:-1}"
-export PROTON_NO_FSYNC="${PROTON_NO_FSYNC:-1}"
+# Enable Pons file/socket fastpath (eliminates ~44% of Wine proot stops);
+# disable with PONS_WINE_FASTPATH=0.
+FAST=/opt/pons/lib/libpons-fastpath.so
+if [ "${PONS_WINE_FASTPATH:-1}" = 1 ] && [ -n "${PONS_FASTPATH_ROOT:-}" ] && [ -f "$FAST" ]; then
+    case ":${LD_PRELOAD:-}:" in
+        *":$FAST:"*) ;;
+        *) export LD_PRELOAD="$FAST${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+fi
+
+# Android 14+ (kernel 6.1+/6.6+) provides futex_waitv (fsync), and Wine falls
+# back cleanly to esync/wineserver if unavailable.
+ulimit -n 524288 2>/dev/null || ulimit -n 65536 2>/dev/null || true
+export WINEFSYNC="${WINEFSYNC:-1}"
+export WINEESYNC="${WINEESYNC:-1}"
 export WINEDEBUG="${WINEDEBUG:--all}"
 
 # Choose the Wine prefix: Steam supplies STEAM_COMPAT_DATA_PATH per app.

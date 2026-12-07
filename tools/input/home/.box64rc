@@ -7,3 +7,21 @@ BOX64_DYNAREC_BIGBLOCK=3
 BOX64_DYNAREC_CALLRET=2
 # Many worker threads spin on locks: yield instead of burning the core.
 BOX64_DYNAREC_PAUSE=1
+
+[Bannerlord.Native.exe]
+# Mount & Blade II: Bannerlord (Windows DX11 via Proton-Wine + DXVK).
+# Strongmem=1 prevents .NET/multi-threaded memory-order crashes; pause=1 cuts spinlock burn.
+BOX64_DYNAREC_STRONGMEM=1
+BOX64_DYNAREC_BIGBLOCK=2
+BOX64_DYNAREC_FORWARD=1024
+BOX64_DYNAREC_CALLRET=2
+BOX64_DYNAREC_PAUSE=1
+BOX64_MMAP32=1
+
+[Bannerlord.exe]
+BOX64_DYNAREC_STRONGMEM=1
+BOX64_DYNAREC_BIGBLOCK=2
+BOX64_DYNAREC_FORWARD=1024
+BOX64_DYNAREC_CALLRET=2
+BOX64_DYNAREC_PAUSE=1
+BOX64_MMAP32=1

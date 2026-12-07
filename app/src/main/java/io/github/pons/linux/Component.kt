@@ -32,28 +32,27 @@ object Components {
 
     val MESA = Component(
         id = "mesa",
-        // Mesa main (27.0-devel): Adreno 830 entries, UBWC 5, Pons direct present
-        // (triple-buffered full-screen frames handed to the app without the X server), softpipe so
-        // Xvfb can offer GLX while games render through Zink on the GPU, and async software
-        // present (the GPU wait moved off the game's thread).
-        version = "main-f01e9b0-pp10",
-        sizeBytes = 7_205_888,
-        sha256 = "abc4782241d750e72ae1d15b9be2e156ac724b5fce05ec59a7298035fed93259",
-        url = "${BASE}mesa-main-f01e9b0-pp10-pons.tar.xz",
+        // Mesa main (27.0-devel, 0f46dfc): Adreno 830 entries, UBWC 5, VK 1.4.370,
+        // VK_EXT_graphics_pipeline_library & VK_EXT_pipeline_robustness (for DXVK 3.2),
+        // Pons direct present, softpipe GLX, and async software present.
+        version = "main-0f46dfc-pp11",
+        sizeBytes = 7_219_332,
+        sha256 = "ca930c2fc610e1930f3f27b84867e0b2fba1da24d23d9e3cfce65f2abc3910e0",
+        url = "${BASE}mesa-main-0f46dfc-pp11-pons.tar.xz",
         replaces = listOf("opt/pons/mesa"),
     )
 
     val BOX64 = Component(
         id = "box64",
-        // Box64 main after v0.4.4 (LRCPC/LRCPC2 on Arm64) plus Pons's patch that
-        // skips FPCR rounding switches on exact int32 -> double conversions (and, since
-        // pp12, whenever the rounding mode does not change), and one that saves the
-        // translation cache while the game runs (games here are killed, not exited).
-        // pp13: jump tables share their untouched pages (copy-on-write), ~0.6 GB less.
-        version = "main-30d5c771-pp13",
-        sizeBytes = 8_553_300,
-        sha256 = "7329f1bedea9d0d1bc535ac43c6e8f8abc03d013914850f5b3cf50368817e54d",
-        url = "${BASE}box64-main-30d5c771-pp13-pons.tar.xz",
+        // Box64 main (2efc5e2, v0.4.5+) from tedin7/box64 pons-perf: LRCPC/LRCPC2,
+        // super-optimized call_n (prolog xEmu slot, xR9-11 save, single-check zero-MRS
+        // rounding, exact arg/ret MOVs, skip PUSH1/POP1 & dead XMM0 spill), x87_setround
+        // guard, COW jump-table leaves (~0.6 GB less RAM), and Android SELinux W^X
+        // fallback for Wine PE loading.
+        version = "main-2efc5e2-pp14",
+        sizeBytes = 8_731_528,
+        sha256 = "b90a744e0421017dfb7d655e504774eecdf6a3a89b2df97360fdd0a0d6c60852",
+        url = "${BASE}box64-main-2efc5e2-pp14-pons.tar.xz",
     )
 
     val PROTON = Component(
@@ -62,19 +61,21 @@ object Components {
         // libraries) + DXVK 3.2 (D3D8-11 over Vulkan) + Wine-Mono 11.3.0 (.NET) + Steam
         // compatibility tool templates (/opt/pons/share/PonsProton). Built by tools/wine/build.sh.
         version = "11.0-3-dxvk-3.2",
-        sizeBytes = 150_000_000L, // PENDING_SIZE: replace with exact byte count from tools/wine/build.sh
-        sha256 = "PENDING_SHA256",
+        sizeBytes = 141_915_232L,
+        sha256 = "a74ded4f6b5a8fba143b994d4482d45e794e017a64d27fd1b9f7da857c3a07cf",
         url = "${BASE}pons-proton-11.0-3-dxvk-3.2.tar.xz",
         replaces = listOf("opt/pons/wine", "opt/pons/dxvk", "opt/pons/share/PonsProton"),
     )
 
     val TOOLS = Component(
         id = "tools",
-        // 41: adds pons-proton, auto-registers PonsProton in Steam, tracks Wine game processes.
-        version = "41",
-        sizeBytes = 265_000L, // PENDING_SIZE: replace with exact byte count from tools/input/build.sh 41
-        sha256 = "PENDING_SHA256",
-        url = "${BASE}pons-tools-41.tar.xz",
+        // 45: PonsProton + Bannerlord profile, auto-registers PonsProton in Steam,
+        // Wine/file fastpath fp-01..fp-06 (x5-cleared inline svc, fast close/fstat/getxattr/
+        // /proc/self/fd readlink/getcwd, 12x faster open/close, -44% Wine proot stops).
+        version = "45",
+        sizeBytes = 268_852L,
+        sha256 = "2f3002f60907c61c9fd0ab99d6fde8a54ec8b38bec7cc1b15e63c86a79c59969",
+        url = "${BASE}pons-tools-45.tar.xz",
     )
 
     /** Core components every Linux program needs, in install order. */

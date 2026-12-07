@@ -27,9 +27,7 @@
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
-
-/* "PONSPATH", shared with proot's seccomp filter and pons-fastpath.c. */
-#define PROOT_FASTPATH_MAGIC 0x48544150534e4f50L
+#include "pons-syscall.h"
 
 /* Netlink fds are rare and low; anything past this goes to proot. */
 #define MAX_TRACKED_FD 4096
@@ -99,12 +97,12 @@ int close(int fd)
 
 static ssize_t marked_recvmsg(int fd, struct msghdr *msg, int flags)
 {
-    return syscall(SYS_recvmsg, fd, msg, flags, 0L, 0L, PROOT_FASTPATH_MAGIC);
+    return pons_marked_syscall(SYS_recvmsg, (long)fd, (long)msg, (long)flags, 0, 0);
 }
 
 static ssize_t marked_sendmsg(int fd, const struct msghdr *msg, int flags)
 {
-    return syscall(SYS_sendmsg, fd, msg, flags, 0L, 0L, PROOT_FASTPATH_MAGIC);
+    return pons_marked_syscall(SYS_sendmsg, (long)fd, (long)msg, (long)flags, 0, 0);
 }
 
 ssize_t recvmsg(int fd, struct msghdr *msg, int flags)

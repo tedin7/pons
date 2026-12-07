@@ -7,7 +7,7 @@
 # - Any other installed Steam game is started by Steam itself, as on a Linux PC.
 set -u
 WHICH="${1:?usage: pons-game <profile | Steam app id> [game arguments]}"; shift
-NAME= STEAM_APPID= DIR= EXEC= ARGS= MAX_FPS=
+NAME= STEAM_APPID= DIR= EXEC= ARGS= MAX_FPS= PROTON=
 CONF="/opt/pons/games/$WHICH.conf"
 [ -f "$CONF" ] || CONF=$(grep -l -x "STEAM_APPID=\"$WHICH\"" /opt/pons/games/*.conf 2>/dev/null | head -n 1)
 if [ -n "$CONF" ]; then
@@ -25,7 +25,11 @@ if [ -z "$EXEC" ]; then
     [ -n "$INSTALLDIR" ] || { echo "Steam game $STEAM_APPID is not installed: install it from Steam." >&2; exit 1; }
 else
     GAME="$STEAM/steamapps/common/$DIR"
-    [ -x "$GAME/$EXEC" ] || { echo "$NAME is not installed: install it from Steam." >&2; exit 1; }
+    if [ "${PROTON:-0}" = 1 ]; then
+        [ -f "$GAME/$EXEC" ] || { echo "$NAME is not installed: install it from Steam." >&2; exit 1; }
+    else
+        [ -x "$GAME/$EXEC" ] || { echo "$NAME is not installed: install it from Steam." >&2; exit 1; }
+    fi
 fi
 
 # Steam already running and signed in (started ahead by the app, or by an earlier
@@ -119,6 +123,22 @@ if [ "${PONS_FASTPATH:-1}" = 1 ] && [ -n "${PONS_FASTPATH_ROOT:-}" ] && [ -f "$F
     export LD_PRELOAD="$FAST${LD_PRELOAD:+:$LD_PRELOAD}"
 fi
 
+
+if [ "${PROTON:-0}" = 1 ]; then
+    [ -n "${STEAM_COMPAT_DATA_PATH:-}" ] || export STEAM_COMPAT_DATA_PATH="$STEAM/steamapps/compatdata/$STEAM_APPID"
+    # shellcheck disable=SC2086  # ARGS is a word list by design
+    if freezing; then
+        trap 'signal_webhelpers CONT' EXIT INT TERM
+        /opt/pons/bin/pons-proton waitforexitandrun "$EXEC" $ARGS "$@" &
+        game=$!
+        ( sleep 60; kill -0 "$game" 2>/dev/null && sacrifice_webhelpers && signal_webhelpers STOP ) &
+        wait "$game"
+        status=$?
+        signal_webhelpers CONT
+        exit "$status"
+    fi
+    exec /opt/pons/bin/pons-proton waitforexitandrun "$EXEC" $ARGS "$@"
+fi
 
 # shellcheck disable=SC2086  # ARGS is a word list by design
 if freezing; then
