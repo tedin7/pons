@@ -27,6 +27,7 @@ class DisplayActivity : Activity() {
 
     private lateinit var thermal: ThermalGovernor
     private var dismissed = false
+    private var seenRunning = false
     private var vsyncCount = 0L
 
     /**
@@ -50,6 +51,13 @@ class DisplayActivity : Activity() {
     private val statusUpdater = object : Runnable {
         override fun run() {
             val stage = LinuxSession.stage
+            if (LinuxSession.running) seenRunning = true
+            // If the program exited cleanly after starting, return to the launcher
+            // instead of leaving a black GLSurfaceView behind.
+            if (seenRunning && !LinuxSession.running && !stage.failed) {
+                finish()
+                return
+            }
             val started = LinuxSession.programStartedAt
             val starting = started != 0L && SystemClock.uptimeMillis() - started < STARTING_MS
             val ready = renderer.shown != null && LinuxSession.running
