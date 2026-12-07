@@ -60,7 +60,9 @@ export BOX64_DYNACACHE="${BOX64_DYNACACHE:-1}"
 export BOX64_MMAP32="${BOX64_MMAP32:-0}"
 
 # Enable Pons file/socket fastpath (eliminates ~44% of Wine proot stops);
-# disable with PONS_WINE_FASTPATH=0.
+# clear any Steam-scoped allow_prefix/skip_comm inherited from pons-steam.
+# Disable with PONS_WINE_FASTPATH=0.
+unset PONS_FASTPATH_ALLOW_PREFIX PONS_FASTPATH_SKIP_COMM
 FAST=/opt/pons/lib/libpons-fastpath.so
 if [ "${PONS_WINE_FASTPATH:-1}" = 1 ] && [ -n "${PONS_FASTPATH_ROOT:-}" ] && [ -f "$FAST" ]; then
     case ":${LD_PRELOAD:-}:" in

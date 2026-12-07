@@ -69,12 +69,13 @@ object Components {
 
     val TOOLS = Component(
         id = "tools",
-        // 47: adds 3D relative mouse & sleep macros to pons-input, bundles pons-gpuperf
-        // (Adreno 830 KGSL counters), headless wineboot + mshtml=d, fastpath fp-01..fp-06.
-        version = "47",
-        sizeBytes = 270_172L,
-        sha256 = "6b3c6db0c2a4692b9885e94561068e05f3f27087bd449dceca0db2ea4e37b8a1",
-        url = "${BASE}pons-tools-47.tar.xz",
+        // 48: scoped Steam download fastpath (fp-07: mkdir/unlink/rename/chmod/open/stat
+        // inside steamapps/ only, skipping steamwebhelper), 3D pons-input, pons-gpuperf,
+        // headless wineboot + mshtml=d, fastpath fp-01..fp-06.
+        version = "48",
+        sizeBytes = 271_700L,
+        sha256 = "6176ec0733366e223dd1c1415fe89f98e1bb0a6f1672bc0b6408455c037e28b8",
+        url = "${BASE}pons-tools-48.tar.xz",
     )
 
     /** Core components every Linux program needs, in install order. */

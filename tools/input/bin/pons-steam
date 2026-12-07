@@ -100,7 +100,16 @@ while :; do
     # The web UI's GPU process needs DRI3, which Xvfb lacks: draw menus in software.
     # Big Picture (-gamepadui) is one full-screen window, made for touch and pads.
     # Android blocks robust futex syscalls for apps; Steam's IPC engine needs them.
-    LD_PRELOAD=/opt/pons/lib/libpons-robust.so${LD_PRELOAD:+:$LD_PRELOAD} \
+    # Scoped fastpath (PONS_FASTPATH_ALLOW_PREFIX=steamapps + skip steamwebhelper):
+    # accelerates Steam Preallocating/downloading/staging I/O 5-10x without triggering
+    # ColorOS heuristics on Chromium/system paths (disable with PONS_STEAM_FASTPATH=0).
+    STEAM_PRELOAD="/opt/pons/lib/libpons-robust.so"
+    if [ "${PONS_STEAM_FASTPATH:-1}" = 1 ] && [ -n "${PONS_FASTPATH_ROOT:-}" ] && [ -f /opt/pons/lib/libpons-fastpath.so ]; then
+        STEAM_PRELOAD="$STEAM_PRELOAD:/opt/pons/lib/libpons-fastpath.so"
+        export PONS_FASTPATH_ALLOW_PREFIX="$STEAM/steamapps"
+        export PONS_FASTPATH_SKIP_COMM="steamwebhelper,srt-bwrap,pressure-vessel"
+    fi
+    LD_PRELOAD="$STEAM_PRELOAD${LD_PRELOAD:+:$LD_PRELOAD}" \
         ./steam -no-cef-sandbox -cef-disable-gpu -cef-disable-gpu-compositing -gamepadui "$@" && exit 0 || code=$?
     [ "$code" -eq 42 ] || exit "$code"
     fix_steam_tree

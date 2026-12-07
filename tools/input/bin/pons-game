@@ -118,6 +118,7 @@ cd "$GAME"
 export DISABLE_VK_LAYER_VALVE_steam_overlay_1=1
 # File calls without proot stops (tools/compat/pons-fastpath.c): loading
 # opens and checks tens of thousands of files. PONS_FASTPATH=0 turns it off.
+unset PONS_FASTPATH_ALLOW_PREFIX PONS_FASTPATH_SKIP_COMM
 FAST=/opt/pons/lib/libpons-fastpath.so
 if [ "${PONS_FASTPATH:-1}" = 1 ] && [ -n "${PONS_FASTPATH_ROOT:-}" ] && [ -f "$FAST" ]; then
     export LD_PRELOAD="$FAST${LD_PRELOAD:+:$LD_PRELOAD}"

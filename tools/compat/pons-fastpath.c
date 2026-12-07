@@ -54,6 +54,8 @@ struct bind {
 };
 
 static int enabled;
+static char allow_prefix[PATH_MAX];
+static size_t allow_prefix_len;
 static char root[PATH_MAX];
 static size_t root_len;
 static struct bind binds[MAX_BINDS];
@@ -98,6 +100,26 @@ static long fast_fstat(int fd, struct stat *st)
 static long fast_close(int fd)
 {
     return pons_marked_syscall(SYS_close, (long)fd, 0, 0, 0, 0);
+}
+
+static long fast_mkdirat(const char *host, mode_t mode)
+{
+    return pons_marked_syscall(SYS_mkdirat, (long)AT_FDCWD, (long)host, (long)mode, 0, 0);
+}
+
+static long fast_unlinkat(const char *host, int flags)
+{
+    return pons_marked_syscall(SYS_unlinkat, (long)AT_FDCWD, (long)host, (long)flags, 0, 0);
+}
+
+static long fast_renameat2(const char *old_host, const char *new_host, unsigned int flags)
+{
+    return pons_marked_syscall(SYS_renameat2, (long)AT_FDCWD, (long)old_host, (long)AT_FDCWD, (long)new_host, (long)flags);
+}
+
+static long fast_fchmodat(const char *host, mode_t mode, int flags)
+{
+    return pons_marked_syscall(SYS_fchmodat, (long)AT_FDCWD, (long)host, (long)mode, (long)flags, 0);
 }
 
 #ifdef SYS_statx
@@ -152,6 +174,36 @@ static void fake_root(struct stat *st)
 
 __attribute__((constructor)) static void fastpath_init(void)
 {
+    const char *skip_comm = getenv("PONS_FASTPATH_SKIP_COMM");
+    if (skip_comm && skip_comm[0]) {
+        char comm[64];
+        long cfd = pons_marked_syscall(SYS_openat, (long)AT_FDCWD, (long)"/proc/self/comm", (long)(O_RDONLY | O_CLOEXEC), 0, 0);
+        if (cfd >= 0) {
+            long cn = read((int)cfd, comm, sizeof comm - 1);
+            pons_marked_syscall(SYS_close, cfd, 0, 0, 0, 0);
+            if (cn > 0) {
+                while (cn > 0 && (comm[cn - 1] == '\n' || comm[cn - 1] == '\r'))
+                    cn--;
+                comm[cn] = '\0';
+                /* Comma-separated list of /proc/self/comm prefixes to skip (e.g. steamwebhelper). */
+                const char *sp = skip_comm;
+                while (*sp) {
+                    const char *comma = strchr(sp, ',');
+                    size_t slen = comma ? (size_t)(comma - sp) : strlen(sp);
+                    if (slen > 0 && strncmp(comm, sp, slen) == 0)
+                        return;
+                    sp = comma ? comma + 1 : sp + slen;
+                }
+            }
+        }
+    }
+    const char *ap = getenv("PONS_FASTPATH_ALLOW_PREFIX");
+    if (ap && ap[0] == '/' && strlen(ap) < sizeof allow_prefix) {
+        strcpy(allow_prefix, ap);
+        allow_prefix_len = strlen(allow_prefix);
+        while (allow_prefix_len > 1 && allow_prefix[allow_prefix_len - 1] == '/')
+            allow_prefix[--allow_prefix_len] = '\0';
+    }
     const char *r = getenv("PONS_FASTPATH_ROOT");
     const char *b = getenv("PONS_FASTPATH_BINDS");
     if (!r || r[0] != '/' || strlen(r) >= sizeof root)
@@ -571,6 +623,12 @@ static int resolve_at_ex(int dirfd, const char *path, int follow_last,
             memcpy(done + dlen, p, rlen + 1);
             dlen += rlen;
         }
+    }
+    if (allow_prefix_len > 0) {
+        if (dlen < allow_prefix_len
+            || memcmp(done, allow_prefix, allow_prefix_len) != 0
+            || (done[allow_prefix_len] != '\0' && done[allow_prefix_len] != '/'))
+            return -1;
     }
     if (guest)
         memcpy(guest, done, dlen + 1);
@@ -1318,4 +1376,107 @@ ssize_t fgetxattr(int fd, const char *name, void *value, size_t size)
         return pons_marked_syscall(SYS_fgetxattr, (long)fd, (long)name, (long)value, (long)size, 0);
     REAL(fgetxattr);
     return real_fgetxattr(fd, name, value, size);
+}
+
+
+/*
+ * Scoped write-tree fastpath (active only when PONS_FASTPATH_ALLOW_PREFIX is set,
+ * e.g. Steam's steamapps/ tree during Preallocating/downloading/staging).
+ * Every syscall goes through pons_marked_syscall() so x5 is always cleared.
+ */
+int mkdir(const char *path, mode_t mode)
+{
+    char host[PATH_MAX];
+    if (allow_prefix_len > 0 && resolve_at(AT_FDCWD, path, 0, host, NULL) == 0)
+        return (int)fast_mkdirat(host, mode);
+    REAL(mkdir);
+    return real_mkdir(path, mode);
+}
+
+int mkdirat(int dirfd, const char *path, mode_t mode)
+{
+    char host[PATH_MAX];
+    if (allow_prefix_len > 0 && resolve_at(dirfd, path, 0, host, NULL) == 0)
+        return (int)fast_mkdirat(host, mode);
+    REAL(mkdirat);
+    return real_mkdirat(dirfd, path, mode);
+}
+
+int unlink(const char *path)
+{
+    char host[PATH_MAX];
+    if (allow_prefix_len > 0 && resolve_at(AT_FDCWD, path, 0, host, NULL) == 0)
+        return (int)fast_unlinkat(host, 0);
+    REAL(unlink);
+    return real_unlink(path);
+}
+
+int unlinkat(int dirfd, const char *path, int flags)
+{
+    char host[PATH_MAX];
+    if (allow_prefix_len > 0 && resolve_at(dirfd, path, 0, host, NULL) == 0)
+        return (int)fast_unlinkat(host, flags);
+    REAL(unlinkat);
+    return real_unlinkat(dirfd, path, flags);
+}
+
+int rmdir(const char *path)
+{
+    char host[PATH_MAX];
+    if (allow_prefix_len > 0 && resolve_at(AT_FDCWD, path, 0, host, NULL) == 0)
+        return (int)fast_unlinkat(host, AT_REMOVEDIR);
+    REAL(rmdir);
+    return real_rmdir(path);
+}
+
+int rename(const char *oldpath, const char *newpath)
+{
+    char old_host[PATH_MAX], new_host[PATH_MAX];
+    if (allow_prefix_len > 0
+        && resolve_at(AT_FDCWD, oldpath, 0, old_host, NULL) == 0
+        && resolve_at(AT_FDCWD, newpath, 0, new_host, NULL) == 0)
+        return (int)fast_renameat2(old_host, new_host, 0);
+    REAL(rename);
+    return real_rename(oldpath, newpath);
+}
+
+int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath)
+{
+    char old_host[PATH_MAX], new_host[PATH_MAX];
+    if (allow_prefix_len > 0
+        && resolve_at(olddirfd, oldpath, 0, old_host, NULL) == 0
+        && resolve_at(newdirfd, newpath, 0, new_host, NULL) == 0)
+        return (int)fast_renameat2(old_host, new_host, 0);
+    REAL(renameat);
+    return real_renameat(olddirfd, oldpath, newdirfd, newpath);
+}
+
+int renameat2(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, unsigned int flags)
+{
+    char old_host[PATH_MAX], new_host[PATH_MAX];
+    if (allow_prefix_len > 0
+        && resolve_at(olddirfd, oldpath, 0, old_host, NULL) == 0
+        && resolve_at(newdirfd, newpath, 0, new_host, NULL) == 0)
+        return (int)fast_renameat2(old_host, new_host, flags);
+    REAL(renameat2);
+    return real_renameat2(olddirfd, oldpath, newdirfd, newpath, flags);
+}
+
+int chmod(const char *path, mode_t mode)
+{
+    char host[PATH_MAX];
+    if (allow_prefix_len > 0 && resolve_at(AT_FDCWD, path, 1, host, NULL) == 0)
+        return (int)fast_fchmodat(host, mode, 0);
+    REAL(chmod);
+    return real_chmod(path, mode);
+}
+
+int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
+{
+    char host[PATH_MAX];
+    if (allow_prefix_len > 0 && !(flags & AT_SYMLINK_NOFOLLOW)
+        && resolve_at(dirfd, path, 1, host, NULL) == 0)
+        return (int)fast_fchmodat(host, mode, flags);
+    REAL(fchmodat);
+    return real_fchmodat(dirfd, path, mode, flags);
 }
