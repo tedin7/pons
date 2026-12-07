@@ -28,8 +28,8 @@ android {
         applicationId = "io.github.pons"
         minSdk = 33
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.5.3"
+        versionCode = 9
+        versionName = "0.5.4"
         ndk { abiFilters += "arm64-v8a" }
     }
 

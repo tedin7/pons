@@ -55,11 +55,22 @@ class MainActivity : Activity(), LauncherActions {
 
     override fun onResume() {
         super.onResume()
-        // Debug builds only: `am start --es program "<command>"` runs a program, for tests.
+        // Debug builds only: autonomous bench control via adb am start extras.
+        if (BuildConfig.DEBUG && intent.getBooleanExtra(EXTRA_STOP, false)) {
+            intent.removeExtra(EXTRA_STOP)
+            stop()
+            return
+        }
         val program = intent.getStringExtra(EXTRA_PROGRAM)
         if (BuildConfig.DEBUG && program != null) {
+            val benchLog = intent.getStringExtra(DisplayActivity.EXTRA_BENCH_LOG)
+            val autoDismiss = intent.getBooleanExtra(DisplayActivity.EXTRA_AUTO_DISMISS, benchLog != null)
+            val title = intent.getStringExtra(DisplayActivity.EXTRA_TITLE)
             intent.removeExtra(EXTRA_PROGRAM)
-            run(program)
+            intent.removeExtra(DisplayActivity.EXTRA_BENCH_LOG)
+            intent.removeExtra(DisplayActivity.EXTRA_AUTO_DISMISS)
+            intent.removeExtra(DisplayActivity.EXTRA_TITLE)
+            runDebug(program, title, benchLog, autoDismiss)
         } else {
             // Not when a program was just requested: the two starts would race and one
             // would stop the other.
@@ -165,18 +176,35 @@ class MainActivity : Activity(), LauncherActions {
         return settings.steamAhead
     }
 
+    private fun runDebug(program: String, title: String?, benchLog: String?, autoDismiss: Boolean) {
+        stoppedByUser = false
+        if (LinuxSession.program != program) {
+            LinuxSession.stage = LinuxSession.Stage("Starting Linux")
+            LinuxSessionService.start(this, program)
+        }
+        openDisplay(program, title, benchLog, autoDismiss)
+    }
+
     /** The Linux screen, with the program's name and artwork for its loading screen. */
-    private fun openDisplay(program: String?) {
+    private fun openDisplay(
+        program: String?,
+        titleOverride: String? = null,
+        benchLog: String? = null,
+        autoDismiss: Boolean = false,
+    ) {
         val entry = (listOf(STEAM) + games + TOOLS).firstOrNull { it.program == program }
         startActivity(Intent(this, DisplayActivity::class.java)
-            .putExtra(DisplayActivity.EXTRA_TITLE, entry?.title)
-            .putExtra(DisplayActivity.EXTRA_APP_ID, program?.removePrefix("pons-game ")?.takeIf { it.all(Char::isDigit) }))
+            .putExtra(DisplayActivity.EXTRA_TITLE, titleOverride ?: entry?.title)
+            .putExtra(DisplayActivity.EXTRA_APP_ID, program?.removePrefix("pons-game ")?.takeIf { it.all(Char::isDigit) })
+            .putExtra(DisplayActivity.EXTRA_BENCH_LOG, benchLog)
+            .putExtra(DisplayActivity.EXTRA_AUTO_DISMISS, autoDismiss))
     }
 
     companion object {
         /** Set by Stop, cleared by the next Play: Steam is not started ahead meanwhile. */
         private var stoppedByUser = false
         private const val EXTRA_PROGRAM = "program"
+        private const val EXTRA_STOP = "stop"
         private val STEAM =
             Entry("Steam", "Sign in, download and update games", "pons-steam", R.drawable.ic_download, 0xFF7FA7E8.toInt(), action = "Open")
         private val TOOLS = listOf(

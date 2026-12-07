@@ -1,0 +1,21 @@
+# Repeatable 3D Battle / Campaign Camera & Movement Benchmark Macro (Mount & Blade II: Bannerlord)
+# Used with: pons-autobench.sh record <tag> 30 --macro resources/bannerlord-orbit.macro
+# Smooth 360-degree camera sweep while moving forward and strafing so GPU shaders,
+# physics, animation skinning, and Box64/DXVK pipelines are exercised identically every run.
+
+# Smooth 180-deg pan right while walking forward
+K 77 1
+orbit 30 24 33
+K 77 0
+sleep 150
+
+# Strafe left + pan left
+K 61 1
+orbit 30 -24 33
+K 61 0
+sleep 150
+
+# Quick camera pitch up/down (stresses LOD & draw calls)
+orbit 10 0 -12 33
+orbit 10 0 12 33
+sleep 200

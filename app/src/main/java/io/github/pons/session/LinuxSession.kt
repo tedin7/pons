@@ -68,6 +68,8 @@ object LinuxSession {
     @Volatile private var memory: MemoryGuard? = null
     @Volatile private var stopDnsFollow: (() -> Unit)? = null
 
+    fun audioUnderruns(): Int = audio?.underruns ?: 0
+
     fun log(): List<String> = synchronized(logLines) { logLines.toList() }
 
     fun addListener(listener: (String) -> Unit) = listeners.add(listener)
@@ -267,7 +269,8 @@ object LinuxSession {
         launch(paths, "exec dbus-daemon --session --nofork --address=unix:path=/tmp/dbus-session", "dbus")
         launch(paths,
             "exec pulseaudio -n --daemonize=no --exit-idle-time=-1 --disallow-exit " +
-                "--disable-shm=yes --log-target=stderr " +
+                "--disable-shm=yes --resample-method=speex-float-1 " +
+                "--default-fragments=4 --default-fragment-size-msec=10 --log-target=stderr " +
                 "-L 'module-native-protocol-unix auth-anonymous=1 socket=/tmp/pulse-native' " +
                 "-L 'module-pipe-sink file=/tmp/pons-audio format=s16le rate=${AudioBridge.RATE} " +
                 "channels=2 sink_name=android sink_properties=device.description=Android' " +

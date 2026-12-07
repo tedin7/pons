@@ -20,6 +20,7 @@ class FramebufferRenderer(
     private val source: File,
     presentFile: File,
     private val sharpness: Float,
+    private val telemetry: FrameTelemetry? = null,
 ) : GLSurfaceView.Renderer {
 
     /** What is on screen now, in X screen pixels, for touch mapping. */
@@ -121,6 +122,7 @@ class FramebufferRenderer(
             presentSequence = frame.sequence
             presentSeenAt = now
             if (frame.pixels != null) lastAhbTexture = 0
+            telemetry?.onFrame(if (frame.pixels == null) "ahb" else "present_shm", frame.width, frame.height, now)
             return ShownArea(frame.x, frame.y, frame.width, frame.height)
         }
         val last = shown
@@ -137,6 +139,7 @@ class FramebufferRenderer(
         } ?: return null
         if (fb.bytesPerLine != fb.width * 4) return null
         upload(fb.width, fb.height, fb.pixels)
+        telemetry?.onFrame("xvfb", fb.width, fb.height)
         return ShownArea(0, 0, fb.width, fb.height)
     }
 

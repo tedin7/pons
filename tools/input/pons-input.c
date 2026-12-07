@@ -2,10 +2,12 @@
  * pons-input: turns simple text commands on stdin into X11 input events (XTEST).
  *
  *   M <x> <y>        move the pointer to absolute screen coordinates
+ *   R <dx> <dy>      move the pointer by relative deltas (3D camera / pointer-lock games)
  *   B <button> <0|1> release/press a mouse button (4/5 = wheel up/down)
  *   K <keysym> <0|1> release/press a key, keysym in hex (e.g. ff0d = Return)
  *   T <keysym>       type one character: press and release, adding Shift when the
  *                    keysym sits on the shifted level of its key (e.g. 'A', '!')
+ *   S <ms>           sleep for <ms> milliseconds (for scripted benchmark macros)
  *
  * One command per line. Unknown or malformed lines are ignored.
  */
@@ -82,6 +84,17 @@ int main(void) {
         case 'M':
             if (sscanf(line + 1, "%d %d", &a, &b) == 2)
                 XTestFakeMotionEvent(display, -1, a, b, CurrentTime);
+            break;
+        case 'R':
+            if (sscanf(line + 1, "%d %d", &a, &b) == 2)
+                XTestFakeRelativeMotionEvent(display, a, b, CurrentTime);
+            break;
+        case 'S':
+            if (sscanf(line + 1, "%d", &a) == 1 && a > 0) {
+                XFlush(display);
+                struct timespec ts = { a / 1000, (a % 1000) * 1000000L };
+                nanosleep(&ts, NULL);
+            }
             break;
         case 'B':
             if (sscanf(line + 1, "%d %d", &a, &b) == 2 && a >= 1 && a <= 9)

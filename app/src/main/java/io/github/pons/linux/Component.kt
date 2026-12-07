@@ -69,12 +69,12 @@ object Components {
 
     val TOOLS = Component(
         id = "tools",
-        // 46: headless wineboot --init + mshtml=d in pons-proton (no Windows popup over Steam),
-        // PonsProton + Bannerlord profile, Wine/file fastpath fp-01..fp-06 (12x open/close, -44% Wine stops).
-        version = "46",
-        sizeBytes = 268_764L,
-        sha256 = "19792948a2476c803872d052d629ee0547cdfc529e56a11032e6ac334f52706d",
-        url = "${BASE}pons-tools-46.tar.xz",
+        // 47: adds 3D relative mouse & sleep macros to pons-input, bundles pons-gpuperf
+        // (Adreno 830 KGSL counters), headless wineboot + mshtml=d, fastpath fp-01..fp-06.
+        version = "47",
+        sizeBytes = 270_172L,
+        sha256 = "6b3c6db0c2a4692b9885e94561068e05f3f27087bd449dceca0db2ea4e37b8a1",
+        url = "${BASE}pons-tools-47.tar.xz",
     )
 
     /** Core components every Linux program needs, in install order. */

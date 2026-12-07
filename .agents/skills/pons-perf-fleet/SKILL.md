@@ -35,6 +35,12 @@ Run [scripts/fleet-status.sh](./scripts/fleet-status.sh) first in any new wave t
 5. **[scripts/tablet-outer-loop.sh](./scripts/tablet-outer-loop.sh)** `<tag> [N=3]` — Run clean-room Outer Loop on OnePlus Pad 3: `pp-fastpath-check.sh`, `loadsim-x86_64` via `pp-prof.sh`, and N runs of `pp-suite.sh` with median/MAD summary ready for `fidelity_check.py`.
 6. **[scripts/apk-build-release.sh](./scripts/apk-build-release.sh)** `[--publish] [--install]` — Verify `Component.kt` SHA-256 pins against `arvos-next:/root/pons-work/release-out/`, sync repo to `proxmox:/root/pons`, run Gradle 8.11.1 (`testDebugUnitTest verifyPaparazziDebug assembleDebug assembleRelease`), pull APKs to `/root/projects/pons/out/`, optionally upload to `tedin7/pons` `components` release and/or install Debug APK on tablet.
 7. **[scripts/game-profile.sh](./scripts/game-profile.sh)** `<label> <command...>` — Profile a real game or Wine+DXVK workload on the tablet via `pp-prof.sh` + thermal/GPU telemetry.
+8. **[scripts/pons-autobench.sh](./scripts/pons-autobench.sh)** `<launch|stop|see|act|record>` — **Full Autonomous Game Debug & Benchmark Harness**:
+   - `launch <program> [--title ...] [--bench-log pons-bench-frames.jsonl] [--hud]` — launches the game through the real Pons Debug APK (`AhbFrames` zero-copy + `AudioBridge` + `ThermalGovernor`), auto-dismissing the loading overlay and writing 1 Hz JSONL frame-time / 1% low / stutter / `audio_underruns` telemetry (`FrameTelemetry.kt`).
+   - `see [out.png]` — captures real compositor screenshot via `adb exec-out screencap -p` (works even with Vulkan zero-copy `AhbFrames`, unlike `Xvfb_screen0`) so the agent can visually inspect menus/HUD/FPS.
+   - `act "<macro>" | --file <macro>` — injects scripted absolute clicks, typing, key holds, and **3D relative camera motion** (`R <dx> <dy>`, `orbit`) into live `DISPLAY=:0` via `pons-input`.
+   - `record <tag> <seconds> [--macro resources/bannerlord-orbit.macro]` — runs repeatable movement macro while simultaneously recording APK `FrameTelemetry` JSONL, Adreno 830 hardware counters (`pons-gpuperf`), CPU/thermals, and start/mid/end screenshots into a structured `summary.json` archived to `arvos-next:/root/pons-bench/runs/<tag>/`.
+   - `stop` — cleanly stops the session via `am start --ez stop true`.
 
 ## Two-Loop Optimization Discipline
 

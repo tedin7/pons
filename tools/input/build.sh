@@ -9,6 +9,8 @@ docker run --rm -v "$HERE":/src:ro -v "$HERE/../compat":/compat:ro -v "$HERE/../
   mkdir -p /stage/opt/pons/bin
   aarch64-linux-gnu-gcc -O2 -Wall -Wextra -o /stage/opt/pons/bin/pons-input /src/pons-input.c -lX11 -lXtst
   aarch64-linux-gnu-strip /stage/opt/pons/bin/pons-input
+  aarch64-linux-gnu-gcc -O2 -Wall -Wextra -o /stage/opt/pons/bin/pons-gpuperf /src/pons-gpuperf.c
+  aarch64-linux-gnu-strip /stage/opt/pons/bin/pons-gpuperf
   install -m 755 /src/bin/* /stage/opt/pons/bin/
   install -D -m 644 /src/home/.box64rc /stage/root/.box64rc
   install -d /stage/opt/pons/games && install -m 644 /src/games/*.conf /stage/opt/pons/games/

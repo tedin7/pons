@@ -12,11 +12,13 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import io.github.pons.BuildConfig
 import io.github.pons.linux.GameLibrary
 import io.github.pons.linux.LinuxPaths
 import io.github.pons.session.DisplaySettings
 import io.github.pons.session.LinuxSession
 import io.github.pons.ui.LoadingView
+import java.io.File
 
 /** Full-screen view of the Linux desktop, with touch acting as a mouse. */
 class DisplayActivity : Activity() {
@@ -27,6 +29,7 @@ class DisplayActivity : Activity() {
 
     private lateinit var thermal: ThermalGovernor
     private var dismissed = false
+    private var autoDismiss = false
     private var seenRunning = false
     private var vsyncCount = 0L
 
@@ -61,6 +64,7 @@ class DisplayActivity : Activity() {
             val started = LinuxSession.programStartedAt
             val starting = started != 0L && SystemClock.uptimeMillis() - started < STARTING_MS
             val ready = renderer.shown != null && LinuxSession.running
+            if (autoDismiss && ready && !stage.failed) dismissed = true
             val waiting = !dismissed && (!ready || starting || stage.failed)
             loading.visibility = if (waiting) View.VISIBLE else View.GONE
             if (waiting) {
@@ -75,7 +79,12 @@ class DisplayActivity : Activity() {
         super.onCreate(savedInstanceState)
         AhbFrames.startServer()
         val paths = LinuxPaths(this)
-        renderer = FramebufferRenderer(paths.framebuffer, paths.present, DisplaySettings(this).sharpness)
+        autoDismiss = BuildConfig.DEBUG && intent.getBooleanExtra(EXTRA_AUTO_DISMISS, false)
+        val benchLogName = if (BuildConfig.DEBUG) intent.getStringExtra(EXTRA_BENCH_LOG) else null
+        val telemetry = benchLogName?.takeIf { it.isNotBlank() && '/' !in it }?.let { name ->
+            FrameTelemetry(File(paths.tmp, name), LinuxSession::audioUnderruns)
+        }
+        renderer = FramebufferRenderer(paths.framebuffer, paths.present, DisplaySettings(this).sharpness, telemetry)
         thermal = ThermalGovernor(
             this, renderer::gameIsPresenting, renderer::setFpsCap,
             enabled = { DisplaySettings(this).thermalGovernor })
@@ -184,6 +193,10 @@ class DisplayActivity : Activity() {
         const val EXTRA_TITLE = "title"
         /** Steam app id: its artwork becomes the loading screen's background. */
         const val EXTRA_APP_ID = "app_id"
+        /** Debug-only: write 1 Hz JSONL frame-time & audio telemetry to cache/proot-tmp/<name>. */
+        const val EXTRA_BENCH_LOG = "bench_log"
+        /** Debug-only: hide loading overlay as soon as the first frame appears (autonomous bench). */
+        const val EXTRA_AUTO_DISMISS = "auto_dismiss"
         private const val STATUS_REFRESH_MS = 250L
         private const val STARTING_MS = 45_000L
         private const val DESKTOP_VSYNC_DIVIDER = 2L
