@@ -69,16 +69,17 @@ object Components {
         replaces = listOf("opt/pons/wine", "opt/pons/dxvk", "opt/pons/share/PonsProton"),
     )
 
+    // 50: Mesa v137 Turnip flags in pons-game and bannerlord.conf; Android seccomp
+    // SYS_faccessat + SELinux X_OK fastpath (fp-08), scoped Steam download fastpath
+    // (fp-07), multi-process Box64 libpons-robust.so, Proton lsteamclient/steam.exe
+    // bridge + dxgi.syncInterval=0, CompatToolMapping seeding, 3D pons-input,
+    // pons-gpuperf, Bannerlord profile (MMAP32=0).
     val TOOLS = Component(
         id = "tools",
-        // 49: Android seccomp SYS_faccessat + SELinux X_OK fastpath (fp-08), scoped Steam
-        // download fastpath (fp-07), multi-process Box64 libpons-robust.so, Proton
-        // lsteamclient/steam.exe bridge + dxgi.syncInterval=0, CompatToolMapping seeding,
-        // 3D pons-input, pons-gpuperf, Bannerlord profile (MMAP32=0).
-        version = "49",
-        sizeBytes = 272_480L,
-        sha256 = "ec777accba5ba4d9799f2307f93a14b257c968dd18a69cd8bd084567479be2e4",
-        url = "${BASE}pons-tools-49.tar.xz",
+        version = "50",
+        sizeBytes = 273_220L,
+        sha256 = "6345b1655a3fd5dc27b85bcfa4f56e85098f6bd3daec9bcfd443ec13d8cf8f61",
+        url = "${BASE}pons-tools-50.tar.xz",
     )
 
     /** Core components every Linux program needs, in install order. */
