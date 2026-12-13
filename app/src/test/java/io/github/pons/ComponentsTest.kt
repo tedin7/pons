@@ -30,4 +30,23 @@ class ComponentsTest {
         assertTrue("libgnutls30t64" in steamPkgs)
         assertTrue(PackageSetup.Group.STEAM in PackageSetup.groupsFor("pons-proton winecfg"))
     }
+
+    @Test fun allComponentsHaveValidMetadataAndMesaMatchesVersion() {
+        val hex64 = Regex("^[0-9a-f]{64}$")
+        for (component in Components.ALL) {
+            assertTrue(
+                "${component.id} sha256 must be 64-char lowercase hex",
+                hex64.matches(component.sha256),
+            )
+            assertTrue(
+                "${component.id} sizeBytes must be positive",
+                component.sizeBytes > 0L,
+            )
+        }
+        val mesaUrl = Components.MESA.url ?: ""
+        assertTrue(
+            "MESA url must point to mesa-${Components.MESA.version}-pons.tar.xz",
+            mesaUrl.endsWith("mesa-${Components.MESA.version}-pons.tar.xz"),
+        )
+    }
 }

@@ -117,6 +117,22 @@ fi
 cd "$GAME"
 [ -n "$MAX_FPS" ] && export PONS_MAX_FPS="${PONS_MAX_FPS_GAME:-$MAX_FPS}"
 export DISABLE_VK_LAYER_VALVE_steam_overlay_1=1
+# Mesa Turnip A8xx v137 defaults (caller-overridable for A/B testing).
+export TU_AHB_UBWC_FIX="${TU_AHB_UBWC_FIX:-1}"
+export TU_KGSL_POLL_SYNCFD="${TU_KGSL_POLL_SYNCFD:-1}"
+export TU_COPY_REINTERP="${TU_COPY_REINTERP:-1}"
+export TU_V134_TILE="${TU_V134_TILE:-31}"
+export TU_V134_LIGHT="${TU_V134_LIGHT:-3}"
+# Export non-empty per-game Turnip flags sourced from /opt/pons/games/<game>.conf.
+[ -n "${TU_FUSE_CAS:-}" ] && export TU_FUSE_CAS
+[ -n "${TU_FUSE_BLOOM:-}" ] && export TU_FUSE_BLOOM
+[ -n "${TU_FUSE_COPY:-}" ] && export TU_FUSE_COPY
+[ -n "${TU_FUSE_SSR:-}" ] && export TU_FUSE_SSR
+[ -n "${TU_FUSE_SSR_RTZ:-}" ] && export TU_FUSE_SSR_RTZ
+[ -n "${TU_FUSE_SSR_COPY:-}" ] && export TU_FUSE_SSR_COPY
+[ -n "${TU_FUSE_SSR_BLUR:-}" ] && export TU_FUSE_SSR_BLUR
+[ -n "${TU_OPT_HIST:-}" ] && export TU_OPT_HIST
+[ -n "${TU_CS_OPT:-}" ] && export TU_CS_OPT
 # File calls without proot stops (tools/compat/pons-fastpath.c): loading
 # opens and checks tens of thousands of files. PONS_FASTPATH=0 turns it off.
 unset PONS_FASTPATH_ALLOW_PREFIX PONS_FASTPATH_SKIP_COMM

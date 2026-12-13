@@ -30,15 +30,15 @@ object Components {
         intoRootfs = false,
     )
 
+    // tedin7/mesa-turnip-a8xx v137: Mesa 27.0-devel + PONS v83-v137 +
+    // v137_cs_identities_compute_only fix + Pons direct present, softpipe GLX,
+    // and async software present.
     val MESA = Component(
         id = "mesa",
-        // Mesa main (27.0-devel, 0f46dfc): Adreno 830 entries, UBWC 5, VK 1.4.370,
-        // VK_EXT_graphics_pipeline_library & VK_EXT_pipeline_robustness (for DXVK 3.2),
-        // Pons direct present, softpipe GLX, and async software present.
-        version = "main-0f46dfc-pp11",
-        sizeBytes = 7_219_332,
-        sha256 = "ca930c2fc610e1930f3f27b84867e0b2fba1da24d23d9e3cfce65f2abc3910e0",
-        url = "${BASE}mesa-main-0f46dfc-pp11-pons.tar.xz",
+        version = "a8xx-v137",
+        sizeBytes = 7_633_744,
+        sha256 = "8aa5effd10a24e8fc435c36c7db4e6f941b07b9330960797345c8c515f93bba3",
+        url = "${BASE}mesa-a8xx-v137-pons.tar.xz",
         replaces = listOf("opt/pons/mesa"),
     )
 
